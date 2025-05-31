@@ -1,24 +1,21 @@
-/*********************************************************************
-*                    SEGGER Microcontroller GmbH                     *
-*                        The Embedded Experts                        *
-**********************************************************************
 
--------------------------- END-OF-HEADER -----------------------------
+////-------------------------- END-OF-HEADER -----------------------------
 
-File    : main.c
-Purpose : Generic application start
+////File    : main.c
+////Purpose : Generic application start
 
-*/
+////*/
 
+#include <stdint.h>
 #include <stdio.h>
+#include <stddef.h>
 
-/*********************************************************************
-*
-*       main()
-*
-*  Function description
-*   Application entry point.
-*/
+//#include "test_common.h"
+#include "gpio.h"
+
+
+
+
 int main(void) {
   int i;
 

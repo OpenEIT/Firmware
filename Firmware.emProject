@@ -47,7 +47,10 @@
       project_directory=""
       project_type="Executable" />
     <configuration
+      CMSIS_CORE="Yes"
+      CMSIS_DSP="Cortex-M3 Little Endian"
       Name="Debug External"
+      c_user_include_directories="/Users/jeanrintoul/Desktop/Mindseye/new_firmware/Firmware/sdk/inc;/Users/jeanrintoul/Desktop/Mindseye/new_firmware/Firmware/sdk/inc/config"
       gcc_cl_enable_debug_info="Yes"
       gcc_cl_optimization_level="None" />
     <configuration

@@ -42,7 +42,7 @@
       link_linker_script_file="Setup/flash.ld"
       link_use_linker_script_file="Yes"
       linker_output_format="hex"
-      linker_pre_build_command="$(StudioDir)/bin/mkld -section-placement-file $(StudioDir)/targets/Cortex_M/flash_placement.xml -memory-map-segments &quot;$(MemorySegments)&quot; -symbols __STACKSIZE__=1024;__STACKSIZE_PROCESS__=0;__HEAPSIZE__=1024 Setup/flash.ld"
+      linker_pre_build_command="&quot;$(StudioDir)/bin/mkld&quot; -section-placement-file &quot;$(StudioDir)/targets/Cortex_M/flash_placement.xml&quot; -memory-map-segments &quot;$(MemorySegments)&quot; -symbols &quot;__STACKSIZE__=1024;__STACKSIZE_PROCESS__=0;__HEAPSIZE__=1024&quot; Setup/flash.ld"
       linker_section_placements_segments="FLASH1 RX 0x00000000 0x00060000;RAM1 RWX 0x20000000 0x00004000;"
       project_directory=""
       project_type="Executable" />
@@ -61,7 +61,7 @@
       gcc_prefix="arm-none-eabi-"
       link_linker_script_file="Setup/flash.ld"
       linker_additional_options="-Wl,-ereset_handler;-Wl,-u_vectors;-Wl,--gc-sections;-nostartfiles"
-      linker_pre_build_command="$(StudioDir)/bin/mkld -section-placement-file $(StudioDir)/targets/Cortex_M/flash_placement.xml -memory-map-segments &quot;$(MemorySegments)&quot; -symbols __STACKSIZE__=1024;__STACKSIZE_PROCESS__=0;__HEAPSIZE__=1024 Setup/flash.ld"
+      linker_pre_build_command="&quot;$(StudioDir)/bin/mkld&quot; -section-placement-file &quot;$(StudioDir)/targets/Cortex_M/flash_placement.xml&quot; -memory-map-segments &quot;$(MemorySegments)&quot; -symbols &quot;__STACKSIZE__=1024;__STACKSIZE_PROCESS__=0;__HEAPSIZE__=1024&quot; Setup/flash.ld"
       project_type="Externally Built Executable" />
     <configuration
       LIBRARY_IO_TYPE="RTT"

@@ -96,7 +96,9 @@
       <file file_name="Setup/SEGGER_Flash.icf" />
     </folder>
     <folder Name="Source">
-      <file file_name="Source/main.c" />
+      <file file_name="Source/AmperometricMeasurement.c" />
+      <file file_name="Source/PinMux.c" />
+      <file file_name="Source/test_common.c" />
     </folder>
     <folder Name="System">
       <file file_name="" />

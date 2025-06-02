@@ -25,6 +25,7 @@ License Agreement.
 
 #include "afe.h"
 #include "afe_lib.h"
+#include "system.h"
 #include "uart.h"
 
 /* Macro to enable the returning of AFE data using the UART */

@@ -22,11 +22,12 @@ License Agreement.
 
 #include <stdint.h>
 #include "system.h"
+#include "startup.h"
 
 #ifdef RELOCATE_IVT
 extern void __relocated_vector_table;
 #else
-extern void __vector_table;
+//const IntVector __vector_table[];  // Forward declaration moved to startup.h
 #endif
 
 /*----------------------------------------------------------------------------
@@ -260,7 +261,7 @@ void SystemInit (void)
 
         NOTE for soft-reset via NVIC:
         Before issuing a SYSRESETREQ, allowing the Cortex-M3 to assert a reset request signal to
-        the system’s reset generator, the HFOSCEN (OSCCTRL bit 1) must be set. This will ensure
+        the systems reset generator, the HFOSCEN (OSCCTRL bit 1) must be set. This will ensure
         that all system componenets will be reset properly. This is independent of Root Clock Mux
         and SPLL Clock Mux settings.
 

@@ -10,3 +10,4 @@ Following along with this o3 thread: https://chatgpt.com/c/6838aef1-7b1c-8009-a2
 4. In Tools/Options/Build, add an `ARMGCCDIR=/opt/homebrew/bin` global macro.
 5. Install these packages in Segger Embedded Studio, via "Tools/Package Manager":
    CMSIS-CORE, CMSIS-DSP, and the associated documentation and support packages.
+6. Memory map Claude conversation: https://claude.ai/chat/fa8833dd-5649-4074-a56e-d8c058a6de66

@@ -72,25 +72,12 @@ License Agreement.
 //
 //*****************************************************************************************************************
 
-// IVT typedefs
-typedef void  ( *IntFunc )( void );
-#if (ADI_CFG_ENABLE_RTOS_SUPPORT == 1)
-typedef void  ( *ADIIntFunc )( uint32_t, void* );
-#else
-typedef void  ( *ADIIntFunc )( void );
-#endif
-
-
-
-typedef union { ADIIntFunc __fun; void * __ptr;  IntFunc __ifunc; } IntVector;
-
 // Interrupt Vector Table
-#pragma segment="CSTACK"
-#pragma location = ".intvec"
-const IntVector __vector_table[] =
-{
-	// grab stack pointer "end" address from ICF file
-    { .__ptr = __sfe( "CSTACK" ) },
+extern uint32_t __stack_end__;  // Linker symbol for stack end
+__attribute__((section(".isr_vector")))
+const IntVector __vector_table[] = {
+    // grab stack pointer "end" address from ICF file
+    { .__ptr = &__stack_end__ },
 
 	// exception mappings...
     { .__ifunc = ResetISR                 } ,  // -15

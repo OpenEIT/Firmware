@@ -9,7 +9,8 @@
     hidden="Yes" />
   <configuration
     Name="Debug External"
-    inherited_configurations="External GNU" />
+    inherited_configurations="External GNU"
+    link_linker_script_file="Setup/flash.ld" />
   <configuration
     Name="Debug Internal"
     inherited_configurations="Internal;Debug" />
@@ -50,7 +51,7 @@
       CMSIS_CORE="Yes"
       CMSIS_DSP="Cortex-M3 Little Endian"
       Name="Debug External"
-      c_preprocessor_definitions="ADI_DEBUG;ADI_SYS_CLOCK_TRIGGER_MEASUREMENT_ON"
+      c_preprocessor_definitions="ADI_DEBUG;ADI_SYSTEM_CLOCK_TRANSITION"
       c_user_include_directories="sdk/inc;sdk/inc/config;$(PackagesDir)/CMSIS_5/CMSIS/Core/Include;$(PackagesDir)/CMSIS_5/CMSIS/DSP/Include"
       gcc_cl_enable_debug_info="Yes"
       gcc_cl_optimization_level="None"

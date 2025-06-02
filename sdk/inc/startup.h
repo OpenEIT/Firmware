@@ -225,5 +225,14 @@ ADI_WEAK_PROTOTYPE( PDI_Int_Handler           )
 ADI_WEAK_PROTOTYPE( Parity_Int_Handler        )
 WEAK_PROTOTYPE( RESERVED_VECTOR           )
 
+// __vector_table forward declarations
+typedef void  ( *IntFunc )( void );
+#if (ADI_CFG_ENABLE_RTOS_SUPPORT == 1)
+typedef void  ( *ADIIntFunc )( uint32_t, void* );
+#else
+typedef void  ( *ADIIntFunc )( void );
+#endif
+typedef union { ADIIntFunc __fun; void * __ptr;  IntFunc __ifunc; } IntVector;
+extern const IntVector __vector_table[];
 
 #endif // __STARTUP_H__

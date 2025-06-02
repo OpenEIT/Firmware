@@ -54,7 +54,7 @@
       c_user_include_directories="sdk/inc;sdk/inc/config;$(PackagesDir)/CMSIS_5/CMSIS/Core/Include;$(PackagesDir)/CMSIS_5/CMSIS/DSP/Include"
       gcc_cl_enable_debug_info="Yes"
       gcc_cl_optimization_level="None"
-      link_linker_script_file="$(ProjectDir)/Setup/flash.ld" />
+      link_linker_script_file="$(ProjectDir)/Setup/ADuCM350BBCZ.icf" />
     <configuration
       BUILD_OPTIONS="ARM GNU"
       Name="External GNU"

@@ -99,6 +99,8 @@
     <folder Name="Source">
       <file file_name="Source/ImpedanceMeasurement_4WireBioIsolated.c" />
       <file file_name="Source/PinMux.c" />
+      <file file_name="sdk/src/startup.c" />
+      <file file_name="sdk/src/system.c" />
       <file file_name="Source/test_common.c" />
     </folder>
     <folder Name="System">

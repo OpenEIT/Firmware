@@ -50,6 +50,7 @@
       CMSIS_CORE="Yes"
       CMSIS_DSP="Cortex-M3 Little Endian"
       Name="Debug External"
+      c_preprocessor_definitions="ADI_DEBUG;ADI_SYS_CLOCK_TRIGGER_MEASUREMENT_ON"
       c_user_include_directories="sdk/inc;sdk/inc/config;$(PackagesDir)/CMSIS_5/CMSIS/Core/Include;$(PackagesDir)/CMSIS_5/CMSIS/DSP/Include"
       gcc_cl_enable_debug_info="Yes"
       gcc_cl_optimization_level="None" />
@@ -96,7 +97,7 @@
       <file file_name="Setup/SEGGER_Flash.icf" />
     </folder>
     <folder Name="Source">
-      <file file_name="Source/AmperometricMeasurement.c" />
+      <file file_name="Source/ImpedanceMeasurement_4WireBioIsolated.c" />
       <file file_name="Source/PinMux.c" />
       <file file_name="Source/test_common.c" />
     </folder>

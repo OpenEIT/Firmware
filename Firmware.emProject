@@ -53,7 +53,8 @@
       c_preprocessor_definitions="ADI_DEBUG;ADI_SYS_CLOCK_TRIGGER_MEASUREMENT_ON"
       c_user_include_directories="sdk/inc;sdk/inc/config;$(PackagesDir)/CMSIS_5/CMSIS/Core/Include;$(PackagesDir)/CMSIS_5/CMSIS/DSP/Include"
       gcc_cl_enable_debug_info="Yes"
-      gcc_cl_optimization_level="None" />
+      gcc_cl_optimization_level="None"
+      link_linker_script_file="$(ProjectDir)/Setup/flash.ld" />
     <configuration
       BUILD_OPTIONS="ARM GNU"
       Name="External GNU"
@@ -93,6 +94,7 @@
       <file file_name="System/SEGGER_SEMIHOST_Generic.c" />
     </folder>
     <folder Name="Setup">
+      <file file_name="Setup/ADuCM350BBCZ.icf" />
       <file file_name="Setup/flash.ld" />
       <file file_name="Setup/SEGGER_Flash.icf" />
     </folder>

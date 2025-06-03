@@ -104,12 +104,14 @@
       <file file_name="sdk/src/afe.c" />
       <file file_name="sdk/src/afe_lib.c" />
       <file file_name="sdk/src/dma.c" />
+      <file file_name="sdk/src/gpio.c" />
       <file file_name="Source/ImpedanceMeasurement_4WireBioIsolated.c" />
       <file file_name="Source/PinMux.c" />
       <file file_name="sdk/src/startup.c" />
       <file file_name="sdk/src/system.c" />
       <file file_name="Source/test_common.c" />
       <file file_name="sdk/src/uart.c" />
+      <file file_name="sdk/src/wdt.c" />
     </folder>
     <folder Name="System">
       <file file_name="" />

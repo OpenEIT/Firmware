@@ -1059,12 +1059,12 @@ ADI_AFE_RESULT_TYPE adi_AFE_TiaChanDacCode(ADI_AFE_DEV_HANDLE const hDevice, uin
     }
 #endif
     
-    if (result = adi_AFE_GetRcal(hDevice, &rcal))
+    if ((result = adi_AFE_GetRcal(hDevice, &rcal)))
     {
         return result;
     }
     
-    if (result = adi_AFE_GetRtia(hDevice, &rtia))
+    if ((result = adi_AFE_GetRtia(hDevice, &rtia)))
     {
         return result;
     }
@@ -1111,12 +1111,12 @@ ADI_AFE_RESULT_TYPE     adi_AFE_ExciteChanNoAttenDeltaDacCode(ADI_AFE_DEV_HANDLE
     }
 #endif
     
-    if (result = adi_AFE_GetRcal(hDevice, &rcal))
+    if ((result = adi_AFE_GetRcal(hDevice, &rcal)))
     {
         return result;
     }
     
-    if (result = adi_AFE_GetRtia(hDevice, &rtia))
+    if ((result = adi_AFE_GetRtia(hDevice, &rtia)))
     {
         return result;
     }

@@ -55,7 +55,8 @@
       c_user_include_directories="sdk/inc;sdk/inc/config;$(PackagesDir)/CMSIS_5/CMSIS/Core/Include;$(PackagesDir)/CMSIS_5/CMSIS/DSP/Include"
       gcc_cl_enable_debug_info="Yes"
       gcc_cl_optimization_level="None"
-      link_linker_script_file="$(ProjectDir)/Setup/flash.ld" />
+      link_linker_script_file="$(ProjectDir)/Setup/flash.ld"
+      linker_additional_options="&quot;$(PackagesDir)/CMSIS_5/CMSIS/Lib/ES/arm_cortex_math$(LibExt)$(LIB)&quot;" />
     <configuration
       BUILD_OPTIONS="ARM GNU"
       Name="External GNU"
@@ -102,11 +103,13 @@
     <folder Name="Source">
       <file file_name="sdk/src/afe.c" />
       <file file_name="sdk/src/afe_lib.c" />
+      <file file_name="sdk/src/dma.c" />
       <file file_name="Source/ImpedanceMeasurement_4WireBioIsolated.c" />
       <file file_name="Source/PinMux.c" />
       <file file_name="sdk/src/startup.c" />
       <file file_name="sdk/src/system.c" />
       <file file_name="Source/test_common.c" />
+      <file file_name="sdk/src/uart.c" />
     </folder>
     <folder Name="System">
       <file file_name="" />

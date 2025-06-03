@@ -2,8 +2,8 @@
 
 Copyright (c) 2010-2014 Analog Devices, Inc. All Rights Reserved.
 
-This software is proprietary to Analog Devices, Inc. and its licensors.  By using 
-this software you agree to the terms of the associated Analog Devices Software 
+This software is proprietary to Analog Devices, Inc. and its licensors.  By using
+this software you agree to the terms of the associated Analog Devices Software
 License Agreement.
 
 *********************************************************************************/
@@ -33,8 +33,8 @@ License Agreement.
 /* =============== IMPORTANT NOTE =====================
    In ADucRFxx the following dma signalling options are not valid
 
-   • Done signaling and
-   • Wait on request signaling
+    Done signaling and
+    Wait on request signaling
 
    The inputs signal stall, wait on request to dma are tied to zero in the design
 
@@ -79,6 +79,8 @@ static ADI_DMA_RESULT_TYPE ValidateParams(ADI_DMA_TRANSFER_TYPE *pTransfer);
     #pragma data_alignment=CCD_ALIGN  /* IAR */
 #elif defined (__CC_ARM)
     __align(CCD_ALIGN)                /* Keil */
+#elif defined (__GNUC__)
+    __attribute__((aligned(CCD_ALIGN))) /* GCC */
 #else
     #pragma message("WARNING: NO ALIGHMENT DEFINED FOR DMA DESCRIPTOR BLOCKS")
 #endif
@@ -487,8 +489,8 @@ ADI_DMA_RESULT_TYPE adi_DMA_SubmitTransfer(ADI_DMA_TRANSFER_TYPE* pTransfer)
 	/* offset SOURCE endpoint (no adjust for stationary pointers) */
 	switch (pTransfer->SrcInc) {
 		case ADI_DMA_INCR_BYTE:
-    	case ADI_DMA_INCR_HALFWORD:
-    	case ADI_DMA_INCR_WORD:
+                case ADI_DMA_INCR_HALFWORD:
+                case ADI_DMA_INCR_WORD:
 			/* user pointer is buffer START address and DMA increments and stops at pointer PLUS (N-1)*size */
 			pCCD->DMASRCEND += ((pTransfer->DataLength - 1ul) << pTransfer->SrcInc);
     		break;

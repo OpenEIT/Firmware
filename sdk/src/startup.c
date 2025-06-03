@@ -2,8 +2,8 @@
 
 Copyright (c) 2010-2014 Analog Devices, Inc. All Rights Reserved.
 
-This software is proprietary to Analog Devices, Inc. and its licensors.  By using 
-this software you agree to the terms of the associated Analog Devices Software 
+This software is proprietary to Analog Devices, Inc. and its licensors.  By using
+this software you agree to the terms of the associated Analog Devices Software
 License Agreement.
 
 *********************************************************************************/
@@ -74,7 +74,7 @@ License Agreement.
 
 // Interrupt Vector Table
 extern uint32_t __stack_end__;  // Linker symbol for stack end
-__attribute__((section(".isr_vector")))
+__attribute__((section(".vectors")))
 const IntVector __vector_table[] = {
     // grab stack pointer "end" address from ICF file
     { .__ptr = &__stack_end__ },

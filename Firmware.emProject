@@ -50,13 +50,18 @@
     <configuration
       CMSIS_CORE="Yes"
       CMSIS_DSP="Cortex-M3 Little Endian"
+      Connection="USB"
       Name="Debug External"
+      arm_target_interface_type="SWD"
       c_preprocessor_definitions="ADI_DEBUG;ADI_SYSTEM_CLOCK_TRANSITION"
       c_user_include_directories="sdk/inc;sdk/inc/config;$(PackagesDir)/CMSIS_5/CMSIS/Core/Include;$(PackagesDir)/CMSIS_5/CMSIS/DSP/Include"
+      external_build_file_name="$(ProjectDir)/Output/Debug External/Exe/Firmware.hex"
       gcc_cl_enable_debug_info="Yes"
       gcc_cl_optimization_level="None"
       link_linker_script_file="$(ProjectDir)/Setup/flash.ld"
-      linker_additional_options="&quot;$(PackagesDir)/CMSIS_5/CMSIS/Lib/ES/arm_cortex_math$(LibExt)$(LIB)&quot;" />
+      linker_additional_options="&quot;$(PackagesDir)/CMSIS_5/CMSIS/Lib/ES/arm_cortex_math$(LibExt)$(LIB)&quot;"
+      speed="4000"
+      target_loader_erase_all="Yes" />
     <configuration
       BUILD_OPTIONS="ARM GNU"
       Name="External GNU"
@@ -105,8 +110,11 @@
       <file file_name="sdk/src/afe_lib.c" />
       <file file_name="sdk/src/dma.c" />
       <file file_name="sdk/src/gpio.c" />
-      <file file_name="Source/ImpedanceMeasurement_4WireBioIsolated.c" />
+      <file file_name="Source/lookup.h" />
+      <file file_name="Source/modes.h" />
       <file file_name="Source/PinMux.c" />
+      <file file_name="Source/sequences.h" />
+      <file file_name="Source/Spectra.c" />
       <file file_name="sdk/src/startup.c" />
       <file file_name="sdk/src/system.c" />
       <file file_name="Source/test_common.c" />

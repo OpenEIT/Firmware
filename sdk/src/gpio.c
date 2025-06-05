@@ -2,8 +2,8 @@
 
 Copyright (c) 2010-2014 Analog Devices, Inc. All Rights Reserved.
 
-This software is proprietary to Analog Devices, Inc. and its licensors.  By using 
-this software you agree to the terms of the associated Analog Devices Software 
+This software is proprietary to Analog Devices, Inc. and its licensors.  By using
+this software you agree to the terms of the associated Analog Devices Software
 License Agreement.
 
 *********************************************************************************/
@@ -438,7 +438,7 @@ ADI_GPIO_RESULT_TYPE adi_GPIO_EnableIRQ (const IRQn_Type eIrq, const ADI_GPIO_IR
             pIRQCFG = &pADI_IDU->EI2CFG;
             ShiftCount = (eIrq - EINT8_IRQn) << ADI_GPIO_EIxCFG_SHIFT_COUNT;
             break;
-          
+
         default:
             return ADI_GPIO_ERR_INVALID_INTERRUPT;
     }
@@ -537,9 +537,9 @@ ADI_GPIO_RESULT_TYPE adi_GPIO_DisableIRQ (const IRQn_Type eIrq)
             pIRQCFG = &pADI_IDU->EI2CFG;
             ShiftCount = (eIrq - EINT8_IRQn) << ADI_GPIO_EIxCFG_SHIFT_COUNT;
             break;
-            
+
         default:
-            return ADI_GPIO_ERR_INVALID_INTERRUPT;                        
+            return ADI_GPIO_ERR_INVALID_INTERRUPT;
     }
 
     /* create the mask we'll use to clear the interrupt enable bit in the config register */
@@ -555,7 +555,7 @@ ADI_GPIO_RESULT_TYPE adi_GPIO_DisableIRQ (const IRQn_Type eIrq)
 
     /*********** turn off protection *****/
     ADI_EXIT_CRITICAL_REGION();
-    
+
     /* return */
     return (ADI_GPIO_SUCCESS);
 }
@@ -1680,13 +1680,13 @@ ADI_GPIO_DATA_TYPE adi_GPIO_GetOutputData (const uint32_t Port)
 
 
 /*!
-    @brief      Register or unregister an application callback function for external pin interrupts 
+    @brief      Register or unregister an application callback function for external pin interrupts
                 or Group A/B interrupts.
 
     @details    Applications may register a callback function that will be called when an
-                external interrupt or Group A/B interrupt occurs. In addition to registering the 
+                external interrupt or Group A/B interrupt occurs. In addition to registering the
                 interrupt, the application should enable interrupt. For external pin interrupt it should
-                call the #adi_GPIO_EnableIRQ API. For Group A/B interrupt application should call the 
+                call the #adi_GPIO_EnableIRQ API. For Group A/B interrupt application should call the
                 NVIC_EnableIRQ API.
 
                 The driver dispatches calls to registered callback functions when the

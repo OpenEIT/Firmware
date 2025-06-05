@@ -2,31 +2,31 @@
 
 Author: Jean Rintoul , Mindseye Biomedical LLC Copyright 2018
 
-This software is modified from an original Analog Devices example, 
-It's original copyright notice is included below. 
+This software is modified from an original Analog Devices example,
+It's original copyright notice is included below.
 
-All code additions to this project are under a 
-Creative Commons Non-Commercial License((CC BY-NC-SA 4.0)). 
+All code additions to this project are under a
+Creative Commons Non-Commercial License((CC BY-NC-SA 4.0)).
 
-If you are a person who wants to experiment/hack or publish etc, please go ahead and do it! 
+If you are a person who wants to experiment/hack or publish etc, please go ahead and do it!
 We'd love an acknowledgement.
 
-If you are planning a commercial enterprise and are making a derivative work, 
-please get in contact with Mindseye Biomedical LLC (jean@mindseyebiomedical.com). 
-We'd love a payment for use of the OpenEIT suite of work which would in turn help 
-us afford the time to maintain this project and make new projects, while giving 
-your company commerical use license. 
+If you are planning a commercial enterprise and are making a derivative work,
+please get in contact with Mindseye Biomedical LLC (jean@mindseyebiomedical.com).
+We'd love a payment for use of the OpenEIT suite of work which would in turn help
+us afford the time to maintain this project and make new projects, while giving
+your company commerical use license.
 
-Please support Open Source Hardware! Imagine a world where we shared knowledge, 
-to enable each other to reach greater heights. 
+Please support Open Source Hardware! Imagine a world where we shared knowledge,
+to enable each other to reach greater heights.
 
-All contributions are much appreciated! Donations, Code Contributions are all welcome. 
+All contributions are much appreciated! Donations, Code Contributions are all welcome.
 
 
 Copyright (c) 2014 Analog Devices, Inc. All Rights Reserved.
 
-This software is proprietary to Analog Devices, Inc. and its licensors.  By using 
-this software you agree to the terms of the associated Analog Devices Software 
+This software is proprietary to Analog Devices, Inc. and its licensors.  By using
+this software you agree to the terms of the associated Analog Devices Software
 License Agreement.
 
 *********************************************************************************/
@@ -48,7 +48,7 @@ License Agreement.
 #include "afe_lib.h"
 #include "uart.h"
 #include "sequences.h"
-#include "lookup.h" 
+#include "lookup.h"
 #include "gpio.h"
 #include "modes.h"
 
@@ -77,8 +77,8 @@ static uint8_t TxBuffer[TX_BUFFER_SIZE];
 
 /* UART Handle */
 ADI_UART_HANDLE      hUartDevice;
-ADI_AFE_DEV_HANDLE   hDevice; 
-    
+ADI_AFE_DEV_HANDLE   hDevice;
+
 /* Custom fixed-point type used for final results,              */
 /* to keep track of the decimal point position.                 */
 /* Signed number with 28 integer bits and 4 fractional bits.    */
@@ -118,86 +118,86 @@ void                    bipolar_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32
 
 int main(void)
 {
-  
+
   ADI_UART_RESULT_TYPE uartResult;
   int16_t  rxSize;
-  int16_t  txSize;  
-  int16_t  mode = 0; 
-  
+  int16_t  txSize;
+  int16_t  mode = 0;
+
   /* Flag which indicates whether to stop the program */
   _Bool bStopFlag = false;
-  
+
   /* Clock initialization */
   SystemInit();
-  
+
   /* NVIC initialization */
   NVIC_SetPriorityGrouping(12);
-  
+
   /* Change the system clock source to HFXTAL and change clock frequency to 16MHz     */
   /* Requirement for AFE (ACLK)                                                       */
   SystemTransitionClocks(ADI_SYS_CLOCK_TRIGGER_MEASUREMENT_ON);
-  
+
   /* SPLL with 32MHz used, need to divide by 2 */
-  SetSystemClockDivider(ADI_SYS_CLOCK_UART, 2);       
-  
+  SetSystemClockDivider(ADI_SYS_CLOCK_UART, 2);
+
   /* Test initialization */
   test_Init();
-  
+
   /* Use static pinmuxing */
   adi_initpinmux();
-  
+
   /* Initialize the UART */
 //  if (ADI_UART_SUCCESS != uart_Init_Simple())
 //  {
 //    FAIL("uart_Init");
-//  }    
-//  
+//  }
+//
   if (ADI_UART_SUCCESS != uart_Init())
   {
     FAIL("uart_Init");
-  }    
-  
+  }
+
   //PRINT("OpenEIT\n");
   char msg1[300] = {0};
-  strcat(msg1, "OpenEIT\n");  
+  strcat(msg1, "OpenEIT\n");
   PRINT(msg1);
-  uint16_t numbytes = 2; 
-  bStopFlag = true;     
-  rxSize = 2;  
+  uint16_t numbytes = 2;
+  bStopFlag = true;
+  rxSize = 2;
   mode   = 4;
-  init_mode_tetramux();  
-        
+  init_mode_tetramux();
+
   /* main processing loop */
   while (bStopFlag == true) // running
   {
-    
-    // only execute a blocking read buffer if something has been sent. 
+
+    // only execute a blocking read buffer if something has been sent.
     if (adi_UART_GetNumRxBytes(hUartDevice) > numbytes)
     {
       /* Read a character */
       uartResult = adi_UART_BufRx(hUartDevice, RxBuffer, &rxSize);
     }
-       
+
     /* Select 1,2,3 to enter into a different mode. */
     if(RxBuffer[0] == 'a' && RxBuffer[1] == '\n' && mode != 1)  // Time-Series
     {
       mode = 1;
-      // Reset everything.   
-      //re-initialize uart... 
+      // Reset everything.
+      //re-initialize uart...
       uart_UnInit();
       adi_GPIO_ResetToPowerUp();
-      adi_initpinmux();      
+      adi_initpinmux();
       uart_Init();
       adi_GPIO_UnInit();
       adi_AFE_UnInit(hDevice);
       PRINT("mode 1: time series\n");
-      init_mode_tetramux();     
+      init_mode_tetramux();
       adi_UART_BufFlush(hUartDevice);
-    }          
+    }
     else if (RxBuffer[0] == 'b' && RxBuffer[1] == '\n' && mode != 2)  // Bioimpedance Spectroscopy
     {
-      // Reset everything. 
-      adi_GPIO_UnInit();  
+      // Reset everything.
+      adi_GPIO_UnInit();
       adi_AFE_UnInit(hDevice);
       PRINT("mode 2: bioimpedance spectroscopy\n");
       mode = 2;
@@ -205,50 +205,50 @@ int main(void)
       PRINT("end initialize\n");
       adi_UART_BufFlush(hUartDevice);
     }
-    else if (RxBuffer[0] == 'c'  && RxBuffer[1] == '\n' && mode !=3)  // 8 electrode Tetrapolar Imaging 
+    else if (RxBuffer[0] == 'c'  && RxBuffer[1] == '\n' && mode !=3)  // 8 electrode Tetrapolar Imaging
     {
       mode = 3;
-      // Reset everything.  
-      adi_GPIO_UnInit();  
+      // Reset everything.
+      adi_GPIO_UnInit();
       adi_AFE_UnInit(hDevice);
       PRINT("mode 3: 8 electrode imaging\n");
       init_mode_tetramux();
       adi_UART_BufFlush(hUartDevice);
     }
-    else if (RxBuffer[0] == 'd'  && RxBuffer[1] == '\n' && mode !=4)  // 16 electrode Tetrapolar Imaging 
+    else if (RxBuffer[0] == 'd'  && RxBuffer[1] == '\n' && mode !=4)  // 16 electrode Tetrapolar Imaging
     {
       mode = 4;
-      // Reset everything.  
-      adi_GPIO_UnInit();  
+      // Reset everything.
+      adi_GPIO_UnInit();
       adi_AFE_UnInit(hDevice);
       PRINT("mode 4: 16 electrode imaging\n");
       init_mode_tetramux();
       adi_UART_BufFlush(hUartDevice);
     }
-    else if (RxBuffer[0] == 'e'  && RxBuffer[1] == '\n' && mode !=5)  // 32 electrode Tetrapolar Imaging 
+    else if (RxBuffer[0] == 'e'  && RxBuffer[1] == '\n' && mode !=5)  // 32 electrode Tetrapolar Imaging
     {
       mode = 5;
-      // Reset everything.  
-      adi_GPIO_UnInit();  
+      // Reset everything.
+      adi_GPIO_UnInit();
       adi_AFE_UnInit(hDevice);
       PRINT("mode 3: 32 electrode imaging\n");
       init_mode_tetramux();
       adi_UART_BufFlush(hUartDevice);
-    }    
-    else if (RxBuffer[0] == 'f'  && RxBuffer[1] == '\n' )  // Bipolar Imaging 
+    }
+    else if (RxBuffer[0] == 'f'  && RxBuffer[1] == '\n' )  // Bipolar Imaging
     {
       mode = 6;
       init_mode_bipolar();
       adi_UART_BufFlush(hUartDevice);
-    }        
-    else if (RxBuffer[0] == 'g'  && RxBuffer[1] == '\n' )  // Bipolar Time series Imaging 
+    }
+    else if (RxBuffer[0] == 'g'  && RxBuffer[1] == '\n' )  // Bipolar Time series Imaging
     {
       mode = 7;
       init_mode_bipolar();
       adi_UART_BufFlush(hUartDevice);
-    }                
+    }
     else {
-      // clears out UART buffer in case user presses random stuff a few times. 
+      // clears out UART buffer in case user presses random stuff a few times.
       adi_UART_BufFlush(hUartDevice);
     }
 
@@ -267,12 +267,12 @@ int main(void)
       uint32_t n_el = 16;
       /* Perform the multiplex adg732 Tetrapolar Impedance measurements */
       multiplex_adg732(hDevice, seq_afe_fast_meas_4wire, n_el);
-    }    
+    }
     else if (mode == 5) {  // 32 electrode imaging
       uint32_t n_el = 32;
       /* Perform the multiplex adg732 Tetrapolar Impedance measurements */
       multiplex_adg732(hDevice, seq_afe_fast_meas_4wire, n_el);
-    }    
+    }
     else if (mode == 6) {
       uint32_t n_el = 16;
       bipolar_adg732(hDevice, seq_fast_2wire_bipolar, n_el);
@@ -283,30 +283,30 @@ int main(void)
     else {
       PRINT("no mode chosen\n");
     }
-    
-  }  // END OF WHILE LOOP 
-  
-  
+
+  }  // END OF WHILE LOOP
+
+
   /* AFE Power Down */
-  if (ADI_AFE_SUCCESS != adi_AFE_PowerDown(hDevice)) 
+  if (ADI_AFE_SUCCESS != adi_AFE_PowerDown(hDevice))
   {
     FAIL("PowerDown");
   }
-  
+
   /* Uninitialize the AFE API */
-  if (ADI_AFE_SUCCESS != adi_AFE_UnInit(hDevice)) 
+  if (ADI_AFE_SUCCESS != adi_AFE_UnInit(hDevice))
   {
     FAIL("Uninit");
   }
-  
+
   /* Close the UART */
   uartResult = adi_UART_UnInit(hUartDevice);
   if (ADI_UART_SUCCESS != uartResult)
   {
     FAIL("adi_UART_UnInit");
   }
-  
-  
+
+
 }
 
 
@@ -379,7 +379,7 @@ q15_t arctan(q15_t imag, q15_t real) {
             else {
                 t         = imag - real;
                 real      = (real + imag);
-                imag      = t;              
+                imag      = t;
             }
             rotation += 1;
         }
@@ -393,7 +393,7 @@ q15_t arctan(q15_t imag, q15_t real) {
             out += coeff[i];
             arm_mult_q15(&out, &t, &out, 1);
         }
-        
+
         /* Rotate back to original position, in multiples of pi/4 */
         /* We're using 1.15 representation, scaled by pi, so pi/4 = 0x2000 */
         out += (rotation << 13);
@@ -433,7 +433,7 @@ void convert_dft_results(int16_t *dft_results, q15_t *dft_results_q15, q31_t *df
 
 }
 
-/* Calculates magnitude.                                */      
+/* Calculates magnitude.                                */
 /* performs the calculation:                            */
 /*      magnitude = magnitude_1 / magnitude_2 * res     */
 /* Output in custom fixed-point format (28.4)           */
@@ -443,7 +443,7 @@ fixed32_t calculate_magnitude(q31_t magnitude_1, q31_t magnitude_2, uint32_t res
 
     magnitude = (q63_t)0;
     if ((q63_t)0 != magnitude_2) {
-        magnitude = (q63_t)magnitude_1 * (q63_t)res;                            
+        magnitude = (q63_t)magnitude_1 * (q63_t)res;
         /* Shift up for additional precision and rounding */
         magnitude = (magnitude << 5) / (q63_t)magnitude_2;
         /* Rounding */
@@ -458,7 +458,7 @@ fixed32_t calculate_magnitude(q31_t magnitude_1, q31_t magnitude_2, uint32_t res
     else {
         out.full = magnitude & 0xFFFFFFFF;
     }
-        
+
     return out;
 }
 
@@ -489,10 +489,10 @@ fixed32_t calculate_bipolar_magnitude(q31_t magnitude_rcal, q31_t magnitude_z) {
     else {
         out.full = magnitude & 0xFFFFFFFF;
     }
-        
+
     return out;
 }
-/* Calculates phase.                                        */                     
+/* Calculates phase.                                        */
 /* performs the calculation:                                */
 /*      phase = (phase_2 - phase_1) * PI / (2 * PI) * 180   */
 /*            = (phase_2 - phase_1) * 180                   */
@@ -502,7 +502,7 @@ fixed32_t calculate_phase(q15_t phase_1, q15_t phase_2) {
     fixed32_t   out;
 
     /* Multiply by 180 to convert to degrees */
-    phase = ((q63_t)(phase_2 - phase_1) * (q63_t)180);                  
+    phase = ((q63_t)(phase_2 - phase_1) * (q63_t)180);
     /* Round and convert to fixed32_t */
     out.full = ((phase + (q63_t)0x400) >> 11) & 0xFFFFFFFF;
 
@@ -513,7 +513,7 @@ fixed32_t calculate_phase(q15_t phase_1, q15_t phase_2) {
 /* Simple conversion of a fixed32_t variable to string format. */
 void sprintf_fixed32(char *out, fixed32_t in) {
     fixed32_t   tmp;
-    
+
     if (in.full < 0) {
         tmp.parts.fpart = (16 - in.parts.fpart) & 0x0F;
         tmp.parts.ipart = in.parts.ipart;
@@ -570,7 +570,7 @@ void test_print (char *pBuffer) {
 /* Initialize the UART, set the baud rate and enable */
 ADI_UART_RESULT_TYPE uart_Init_Simple (void) {
     ADI_UART_RESULT_TYPE    result = ADI_UART_SUCCESS;
-    
+
     /* Open UART in blocking, non-intrrpt mode by supplying no internal buffs */
     if (ADI_UART_SUCCESS != (result = adi_UART_Init(ADI_UART_DEVID_0, &hUartDevice, NULL)))
     {
@@ -582,20 +582,20 @@ ADI_UART_RESULT_TYPE uart_Init_Simple (void) {
     {
         return result;
     }
-    
+
     /* Enable UART */
     if (ADI_UART_SUCCESS != (result = adi_UART_Enable(hUartDevice,true)))
     {
         return result;
     }
-    
+
     return result;
 }
 
 
 /* Initialize the UART, set the baud rate and enable */
 ADI_UART_RESULT_TYPE uart_Init (void) {
-  
+
     /* UART return code */
     ADI_UART_RESULT_TYPE uartResult;
     ADI_UART_INIT_DATA   initData;
@@ -621,7 +621,7 @@ ADI_UART_RESULT_TYPE uart_Init (void) {
     Settings.Parity = ADI_UART_PARITY_NONE;
     Settings.WordLength = ADI_UART_WLS_8;
     Settings.bDmaMode = false;
-          
+
     /* config UART */
     uartResult =  adi_UART_SetGenericSettings(hUartDevice, &Settings);
     if (ADI_UART_SUCCESS != uartResult)
@@ -642,13 +642,13 @@ ADI_UART_RESULT_TYPE uart_Init (void) {
 /* Uninitialize the UART */
 ADI_UART_RESULT_TYPE uart_UnInit (void) {
     ADI_UART_RESULT_TYPE    result = ADI_UART_SUCCESS;
-    
+
     /* Uninitialize the UART API */
     if (ADI_UART_SUCCESS != (result = adi_UART_UnInit(hUartDevice)))
     {
         return result;
     }
-    
+
     return result;
 }
 
@@ -661,169 +661,169 @@ void delay(uint32_t count)
 }
 
 /******************************************************************************
-    Main loop for tetrapolar bioimpedance spectroscopy 
+    Main loop for tetrapolar bioimpedance spectroscopy
 
 *****************************************************************************/
 void bioimpedance_spectroscopy(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq) {
-  
+
   int16_t             dft_results[DFT_RESULTS_COUNT];
   q15_t               dft_results_q15[DFT_RESULTS_COUNT];
   q31_t               dft_results_q31[DFT_RESULTS_COUNT];
   q31_t               magnitude[DFT_RESULTS_COUNT / 2];
-  int8_t              j,k;    
-  uint32_t            rtiaAndGain;  
+  int8_t              j,k;
+  uint32_t            rtiaAndGain;
 
-  for (j = 0; j < MULTIFREQUENCY_ARRAY_SIZE; j++)   /* Here we start an outer frequency loop. */ 
-  {    
+  for (j = 0; j < MULTIFREQUENCY_ARRAY_SIZE; j++)   /* Here we start an outer frequency loop. */
+  {
     // seq_afe_fast_acmeasBioZ_4wire
     /* recalculate FCW here, based on number in array. */
     uint64_t FREQ_MOD = multifrequency[j];
     uint32_t FCW_MOD  = ((uint32_t)(((uint64_t)FREQ_MOD << 26) / 16000000 + 0.5));
-    
+
     char                stringfrequency[MSG_MAXLEN_M2];
     sprintf(stringfrequency, "%s;", stringfreqs[j]);
     char                msg[MSG_MAXLEN_M2] = {0};
-    
-    if (j >= MULTIFREQUENCY_ARRAY_SIZE) {  // reset J 
+
+    if (j >= MULTIFREQUENCY_ARRAY_SIZE) {  // reset J
       j = 0;
     }
-    
+
     /* Update FCW in the sequence */
     seq_afe_fast_acmeasBioZ_4wire[3] = SEQ_MMR_WRITE(REG_AFE_AFE_WG_FCW, FCW_MOD);
     /* Update sine amplitude in the sequence */
     seq_afe_fast_acmeasBioZ_4wire[4] = SEQ_MMR_WRITE(REG_AFE_AFE_WG_AMPLITUDE, SINE_AMPLITUDE);
-    
+
     /* Recalculate CRC in software for the AC measurement, because we changed   */
     /* FCW and sine amplitude settings                                          */
     adi_AFE_EnableSoftwareCRC(hDevice, true);
-    
-    int max = 1; // do only 5  runs of each frequency. I am not successfully changing frequency. 
 
-    for (k = 0; k < max ; k++)  
-    {   
-      
+    int max = 1; // do only 5  runs of each frequency. I am not successfully changing frequency.
+
+    for (k = 0; k < max ; k++)
+    {
+
       fixed32_t           magnitude_result[DFT_RESULTS_COUNT / 2 - 1]={0};
-      if (ADI_AFE_SUCCESS != adi_AFE_RunSequence(hDevice, seq, (uint16_t *)dft_results, DFT_RESULTS_COUNT)) 
+      if (ADI_AFE_SUCCESS != adi_AFE_RunSequence(hDevice, seq, (uint16_t *)dft_results, DFT_RESULTS_COUNT))
       {
         PRINT("Impedance Measurement FAILED");
-      }         
-      
+      }
+
       /* Convert DFT results to 1.15 and 1.31 formats.  */
       convert_dft_results(dft_results, dft_results_q15, dft_results_q31);
-      
+
       /* Magnitude calculation */
       /* Use CMSIS function */
       arm_cmplx_mag_q31(dft_results_q31, magnitude, DFT_RESULTS_COUNT / 2);
-      
+
       /* Calculate final magnitude value, calibrated with RTIA the gain of the instrumenation amplifier */
       rtiaAndGain = (uint32_t)((RTIA * 1.5) / INST_AMP_GAIN);
       magnitude_result[0] = calculate_magnitude(magnitude[1], magnitude[0], rtiaAndGain);
-      
-      char                tmp[300] = {0};  
+
+      char                tmp[300] = {0};
       sprintf(msg, "%s:", "magnitudes");
-      strcat(msg,stringfrequency);  
+      strcat(msg,stringfrequency);
       sprintf_fixed32(tmp, magnitude_result[0]);
       strcat(msg,tmp);
     }
-    
-    strcat(msg," \r\n");       
+
+    strcat(msg," \r\n");
     PRINT(msg);
-  }  
+  }
 }
 
 /******************************************************************************
-    Main loop for bipolar time series measurements. 
+    Main loop for bipolar time series measurements.
 
 *****************************************************************************/
 void time_series_bipolar(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq) {
-  
+
       int16_t             dft_results[DFT_RESULTS_COUNT];
       q15_t               dft_results_q15[DFT_RESULTS_COUNT];
       q31_t               dft_results_q31[DFT_RESULTS_COUNT];
       q31_t               magnitude[DFT_RESULTS_COUNT / 2];
-      fixed32_t           magnitude_result[DFT_RESULTS_COUNT / 2 - 1]={0};      
+      fixed32_t           magnitude_result[DFT_RESULTS_COUNT / 2 - 1]={0};
       char                msg[MSG_MAXLEN_M1] = {0};
-      char                tmp[300] = {0};        
+      char                tmp[300] = {0};
       int8_t              i;
-          
+
       /* Perform the Impedance measurement */
-      if (adi_AFE_RunSequence(hDevice, seq_fast_2wire_bipolar, (uint16_t *)dft_results, DFT_RESULTS_COUNT)) 
+      if (adi_AFE_RunSequence(hDevice, seq_fast_2wire_bipolar, (uint16_t *)dft_results, DFT_RESULTS_COUNT))
       {
         PRINT("Impedance Measurement");
       }
       /* Convert DFT results to 1.15 and 1.31 formats.  */
       convert_dft_results(dft_results, dft_results_q15, dft_results_q31);
-      
+
       /* Magnitude calculation */
       /* Use CMSIS function */
       arm_cmplx_mag_q31(dft_results_q31, magnitude, DFT_RESULTS_COUNT / 2);
-      
+
       /* Calculate final magnitude values, calibrated with RCAL. */
-      for (i = 0; i < DFT_RESULTS_COUNT / 2 - 1; i++) 
+      for (i = 0; i < DFT_RESULTS_COUNT / 2 - 1; i++)
       {
         magnitude_result[i] = calculate_bipolar_magnitude(magnitude[0], magnitude[i + 1]);
       }
-      
+
       sprintf_fixed32(tmp, magnitude_result[0]);
       strcat(msg,tmp);
-      strcat(msg," \r\n");       
+      strcat(msg," \r\n");
       PRINT(msg);
 }
 
 /******************************************************************************
-    Main loop for tetrapolar time series measurements. 
+    Main loop for tetrapolar time series measurements.
 
 *****************************************************************************/
 void time_series(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq) {
-  
+
     int16_t             dft_results[DFT_RESULTS_COUNT];
     q15_t               dft_results_q15[DFT_RESULTS_COUNT];
     q31_t               dft_results_q31[DFT_RESULTS_COUNT];
     q31_t               magnitude[DFT_RESULTS_COUNT / 2];
     fixed32_t           magnitude_result[DFT_RESULTS_COUNT / 2 - 1]={0};
     uint32_t            rtiaAndGain;
-    
+
     /* Calculate final magnitude value, calibrated with RTIA the gain of the instrumenation amplifier */
-    rtiaAndGain = (uint32_t)((RTIA * 1.5) / INST_AMP_GAIN);      
-    
+    rtiaAndGain = (uint32_t)((RTIA * 1.5) / INST_AMP_GAIN);
+
     char                msg[MSG_MAXLEN_M1] = {0};
-    char                tmp[300] = {0};  
-    if (ADI_AFE_SUCCESS != adi_AFE_RunSequence(hDevice, seq, (uint16_t *)dft_results, DFT_RESULTS_COUNT)) 
+    char                tmp[300] = {0};
+    if (ADI_AFE_SUCCESS != adi_AFE_RunSequence(hDevice, seq, (uint16_t *)dft_results, DFT_RESULTS_COUNT))
     {
       PRINT("Impedance Measurement FAILED");
-    }         
-    
+    }
+
     /* Convert DFT results to 1.15 and 1.31 formats.  */
     convert_dft_results(dft_results, dft_results_q15, dft_results_q31);
-    
+
     /* Magnitude calculation */
     /* Use CMSIS function */
     arm_cmplx_mag_q31(dft_results_q31, magnitude, DFT_RESULTS_COUNT / 2);
-    
+
     /* Calculate final magnitude value, calibrated with RTIA the gain of the instrumenation amplifier */
     rtiaAndGain = (uint32_t)((RTIA * 1.5) / INST_AMP_GAIN);
     magnitude_result[0] = calculate_magnitude(magnitude[1], magnitude[0], rtiaAndGain);
     sprintf_fixed32(tmp, magnitude_result[0]);
     strcat(msg,tmp);
-    strcat(msg," \r\n");       
-    PRINT(msg);  
-  
+    strcat(msg," \r\n");
+    PRINT(msg);
+
 }
 
 
 /******************************************************************************
-    Main code for the imaging function with 32 electrodes. 
-  
+    Main code for the imaging function with 32 electrodes.
+
 *****************************************************************************/
 void multiplex_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq,uint32_t n_el) {
-  
-   // int 32 of the sequence, no of measures based on the sequence entered. 
-   // i.e. n_el if 8, 16, 32, we can pick which sequence. 
-   //   32, 192, 896  
+
+   // int 32 of the sequence, no of measures based on the sequence entered.
+   // i.e. n_el if 8, 16, 32, we can pick which sequence.
+   //   32, 192, 896
     uint32_t            numberofmeasures;
     if (n_el == 8) {
       numberofmeasures = 32;
-    }  
+    }
     else if (n_el == 16) {
       numberofmeasures = 192;
     }
@@ -834,31 +834,31 @@ void multiplex_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq,uin
       numberofmeasures = 928;
       PRINT("number of measures is 0\n");
     }
-    
+
     uint32_t            rtiaAndGain;
     /* Calculate final magnitude value, calibrated with RTIA the gain of the instrumenation amplifier */
     rtiaAndGain = (uint32_t)((RTIA * 1.5) / INST_AMP_GAIN);
-      
+
     char                msg[MSG_MAXLEN_M3] = {0};
-    //sprintf(msg, "GAIN: %u Magnitudes:", rtiaAndGain);     // Now gain is 33132? 
+    //sprintf(msg, "GAIN: %u Magnitudes:", rtiaAndGain);     // Now gain is 33132?
     sprintf(msg,"magnitudes: ");
     PRINT(msg);
-    // 
-    // NUMBEROFMEASURES is determined by which electrode configuration: 8,16 or 32. 
-    for (uint32_t econf = 0;econf<numberofmeasures;econf++) {    
-                
-      char                tmp[300] = {0};      
+    //
+    // NUMBEROFMEASURES is determined by which electrode configuration: 8,16 or 32.
+    for (uint32_t econf = 0;econf<numberofmeasures;econf++) {
+
+      char                tmp[300] = {0};
       q31_t               dft_results_q31[DFT_RESULTS_COUNT]      = {0};
       q15_t               dft_results_q15[DFT_RESULTS_COUNT]      = {0};
       q31_t               temp_magnitude[DFT_RESULTS_COUNT/2]     = {0};
       int16_t             temp_dft_results[DFT_RESULTS_COUNT]     = {0};
       fixed32_t           magnitude_result[DFT_RESULTS_COUNT/2-1] = {0};
-      
-      // This is where we select the electrode sequence. i.e. 8,16 or 32 adjacent or opposition.  
+
+      // This is where we select the electrode sequence. i.e. 8,16 or 32 adjacent or opposition.
       int16_t* e;
       if (n_el == 8) {
         e = (int16_t *)electrode_configuration_8_opposition[econf];
-      }  
+      }
       else if (n_el == 16) {
         e = (int16_t *)electrode_configuration_16_opposition[econf];
       }
@@ -868,33 +868,33 @@ void multiplex_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq,uin
       else {
         e = (int16_t *)electrode_configuration_32_adjacent[econf];
       }
-      
-      // M1,M2,M3,M4 = 1,2,4,5 
+
+      // M1,M2,M3,M4 = 1,2,4,5
       // U4, A-, m1, position 3
-      // U2, V-, m2, position 2 
+      // U2, V-, m2, position 2
       // U1, A+. m3, position 1
       // U5, V+, m4, position 4
-      // 
+      //
       // e_conf file is written as A+,A-,V+,V-
-      // I've mapped them like this so the e_conf file matches the 
-      // multiplexer assignement i.e. A+ -> A+ etc. 
-      int16_t* mx1_assignment = (int16_t *)truth_table[e[1]];  // A- -> 
-      int16_t* mx2_assignment = (int16_t *)truth_table[e[3]];  // V- ->  
-      int16_t* mx3_assignment = (int16_t *)truth_table[e[0]];  // A+ -> 
-      int16_t* mx4_assignment = (int16_t *)truth_table[e[2]];  // V+ ->   
-        
-      PinMap m1_portpin;  
-      PinMap m2_portpin;  
-      PinMap m3_portpin;  
-      PinMap m4_portpin;      
+      // I've mapped them like this so the e_conf file matches the
+      // multiplexer assignement i.e. A+ -> A+ etc.
+      int16_t* mx1_assignment = (int16_t *)truth_table[e[1]];  // A- ->
+      int16_t* mx2_assignment = (int16_t *)truth_table[e[3]];  // V- ->
+      int16_t* mx3_assignment = (int16_t *)truth_table[e[0]];  // A+ ->
+      int16_t* mx4_assignment = (int16_t *)truth_table[e[2]];  // V+ ->
+
+      PinMap m1_portpin;
+      PinMap m2_portpin;
+      PinMap m3_portpin;
+      PinMap m4_portpin;
       // A4 A3 A2 A1 A0
-      for (int i=0;i<5;i++) {   
-        m1_portpin = m1_configuration[i]; // first one is a4,a3,a2,a1,a0. 
-        m2_portpin = m2_configuration[i]; // second one is        
-        m3_portpin = m3_configuration[i]; // third one is          
-        m4_portpin = m4_configuration[i]; // fourth one is 
-        // set the port pins on each multiplexer. 
-        if (mx1_assignment[i] > 0) { 
+      for (int i=0;i<5;i++) {
+        m1_portpin = m1_configuration[i]; // first one is a4,a3,a2,a1,a0.
+        m2_portpin = m2_configuration[i]; // second one is
+        m3_portpin = m3_configuration[i]; // third one is
+        m4_portpin = m4_configuration[i]; // fourth one is
+        // set the port pins on each multiplexer.
+        if (mx1_assignment[i] > 0) {
           adi_GPIO_SetHigh(m1_portpin.Port, m1_portpin.Pins);
         }
         else {
@@ -904,74 +904,74 @@ void multiplex_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq,uin
           adi_GPIO_SetHigh(m2_portpin.Port,m2_portpin.Pins);
         }
         else {
-          adi_GPIO_SetLow(m2_portpin.Port,m2_portpin.Pins);  
+          adi_GPIO_SetLow(m2_portpin.Port,m2_portpin.Pins);
         }
         if (mx3_assignment[i] > 0) {
           adi_GPIO_SetHigh(m3_portpin.Port,m3_portpin.Pins);
         }
         else {
           adi_GPIO_SetLow(m3_portpin.Port,m3_portpin.Pins);
-        }        
+        }
         if (mx4_assignment[i] > 0) {
           adi_GPIO_SetHigh(m4_portpin.Port,m4_portpin.Pins);
         }
         else {
           adi_GPIO_SetLow(m4_portpin.Port,m4_portpin.Pins);
-        }      
-      }  // end of for loop for setting multiplexers. 
-      
-      // Now the multiplexers are set, take a measurement. 
-      // Get a measurement:  
-      // 1. calibrate (only the first time) 
+        }
+      }  // end of for loop for setting multiplexers.
+
+      // Now the multiplexers are set, take a measurement.
+      // Get a measurement:
+      // 1. calibrate (only the first time)
       // 2. sequence enable
-      // 3. take measurement. 
+      // 3. take measurement.
       // 4. sequence disable
       // 5. put result into new results table
       // adi_AFE_EnableSoftwareCRC(hDevice, true);
-      /* Perform the Impedance measurement */      
-      
-      if (ADI_AFE_SUCCESS != adi_AFE_RunSequence(hDevice, seq, (uint16_t *)temp_dft_results, DFT_RESULTS_COUNT)) 
+      /* Perform the Impedance measurement */
+
+      if (ADI_AFE_SUCCESS != adi_AFE_RunSequence(hDevice, seq, (uint16_t *)temp_dft_results, DFT_RESULTS_COUNT))
       {
         PRINT("FAILED Impedance Measurement");
-      }   
-                     
+      }
+
       convert_dft_results(temp_dft_results, dft_results_q15, dft_results_q31);
       /* Magnitude calculation */
       //arm_cmplx_mag_q31(dft_results_q31, temp_magnitude, 2);
             /* Magnitude calculation */
       /* Use CMSIS function */
       arm_cmplx_mag_q31(dft_results_q31, temp_magnitude, DFT_RESULTS_COUNT / 2);
-      
+
       // magnitude = magnitude_1 / magnitude_2 * res  ,
       magnitude_result[0] = calculate_magnitude(temp_magnitude[1], temp_magnitude[0], rtiaAndGain);
-      
-      /* Print DFT complex results to console 983039, 0 on my board, and  when it works magnitude is 74333772, 274209844) */     
+
+      /* Print DFT complex results to console 983039, 0 on my board, and  when it works magnitude is 74333772, 274209844) */
       //sprintf(tmp, "   magnitudes     = (%u, %u)\r\n", temp_magnitude[0], temp_magnitude[1]);
       //strcat(msg,tmp);
-        
+
       sprintf_fixed32(tmp, magnitude_result[0]);
       strcat(tmp,",");
-      //strcat(msg," ,"); 
+      //strcat(msg," ,");
       PRINT(tmp);
-    } // END  e_config for loop. 
-    
-    //strcat(msg," \r\n"); 
-    PRINT("\r\n"); 
+    } // END  e_config for loop.
+
+    //strcat(msg," \r\n");
+    PRINT("\r\n");
     adi_UART_BufFlush(hUartDevice);
 }
 /******************************************************************************
-    Main code for the imaging function bipolar measurements(not tetrapolar). 
-  
+    Main code for the imaging function bipolar measurements(not tetrapolar).
+
 *****************************************************************************/
 void bipolar_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq,uint32_t n_el) {
-  
-   // int 32 of the sequence, no of measures based on the sequence entered. 
-   // i.e. n_el if 8, 16, 32, we can pick which sequence. 
-   //   32, 192, 896  
+
+   // int 32 of the sequence, no of measures based on the sequence entered.
+   // i.e. n_el if 8, 16, 32, we can pick which sequence.
+   //   32, 192, 896
     uint32_t            numberofmeasures;
     if (n_el == 8) {
       numberofmeasures = 32;
-    }  
+    }
     else if (n_el == 16) {
       numberofmeasures = 192;
     }
@@ -986,22 +986,22 @@ void bipolar_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq,uint3
     char                msg[MSG_MAXLEN_M3] = {0};
     sprintf(msg,"magnitudes: ");
     PRINT(msg);
-    // NUMBEROFMEASURES is determined by which electrode configuration: 8,16 or 32. 
-    for (uint32_t econf = 0;econf<numberofmeasures;econf++) {    
-                
-      char                tmp[300] = {0};      
+    // NUMBEROFMEASURES is determined by which electrode configuration: 8,16 or 32.
+    for (uint32_t econf = 0;econf<numberofmeasures;econf++) {
+
+      char                tmp[300] = {0};
       q31_t               dft_results_q31[DFT_RESULTS_COUNT]      = {0};
       q15_t               dft_results_q15[DFT_RESULTS_COUNT]      = {0};
       q31_t               temp_magnitude[DFT_RESULTS_COUNT/2]     = {0};
       int16_t             temp_dft_results[DFT_RESULTS_COUNT]     = {0};
       fixed32_t           magnitude_result[DFT_RESULTS_COUNT/2-1] = {0};
-      int8_t              i = 0;   
-          
-      // This is where we select the electrode sequence. i.e. 8,16 or 32 adjacent or opposition.  
+      int8_t              i = 0;
+
+      // This is where we select the electrode sequence. i.e. 8,16 or 32 adjacent or opposition.
       int16_t* e;
       if (n_el == 8) {
         e = (int16_t *)electrode_configuration_8_opposition[econf];
-      }  
+      }
       else if (n_el == 16) {
         e = (int16_t *)electrode_configuration_16_opposition[econf];
       }
@@ -1011,33 +1011,33 @@ void bipolar_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq,uint3
       else {
         e = (int16_t *)electrode_configuration_32_opposition[econf];
       }
-      
-      // M1,M2,M3,M4 = 1,2,4,5 
+
+      // M1,M2,M3,M4 = 1,2,4,5
       // U4, A-, m1, position 3
-      // U2, V-, m2, position 2 
+      // U2, V-, m2, position 2
       // U1, A+. m3, position 1
       // U5, V+, m4, position 4
-      // 
+      //
       // e_conf file is written as A+,A-,V+,V-
-      // I've mapped them like this so the e_conf file matches the 
-      // multiplexer assignement i.e. A+ -> A+ etc. 
-      int16_t* mx1_assignment = (int16_t *)truth_table[e[1]];  // A- -> 
-      int16_t* mx2_assignment = (int16_t *)truth_table[e[3]];  // V- ->  
-      int16_t* mx3_assignment = (int16_t *)truth_table[e[0]];  // A+ -> 
-      int16_t* mx4_assignment = (int16_t *)truth_table[e[2]];  // V+ ->   
-        
-      PinMap m1_portpin;  
-      PinMap m2_portpin;  
-      PinMap m3_portpin;  
-      PinMap m4_portpin;      
+      // I've mapped them like this so the e_conf file matches the
+      // multiplexer assignement i.e. A+ -> A+ etc.
+      int16_t* mx1_assignment = (int16_t *)truth_table[e[1]];  // A- ->
+      int16_t* mx2_assignment = (int16_t *)truth_table[e[3]];  // V- ->
+      int16_t* mx3_assignment = (int16_t *)truth_table[e[0]];  // A+ ->
+      int16_t* mx4_assignment = (int16_t *)truth_table[e[2]];  // V+ ->
+
+      PinMap m1_portpin;
+      PinMap m2_portpin;
+      PinMap m3_portpin;
+      PinMap m4_portpin;
       // A4 A3 A2 A1 A0
-      for (int i=0;i<5;i++) {   
-        m1_portpin = m1_configuration[i]; // first one is a4,a3,a2,a1,a0. 
-        m2_portpin = m2_configuration[i]; // second one is        
-        m3_portpin = m3_configuration[i]; // third one is          
-        m4_portpin = m4_configuration[i]; // fourth one is 
-        // set the port pins on each multiplexer. 
-        if (mx1_assignment[i] > 0) { 
+      for (int i=0;i<5;i++) {
+        m1_portpin = m1_configuration[i]; // first one is a4,a3,a2,a1,a0.
+        m2_portpin = m2_configuration[i]; // second one is
+        m3_portpin = m3_configuration[i]; // third one is
+        m4_portpin = m4_configuration[i]; // fourth one is
+        // set the port pins on each multiplexer.
+        if (mx1_assignment[i] > 0) {
           adi_GPIO_SetHigh(m1_portpin.Port, m1_portpin.Pins);
         }
         else {
@@ -1047,37 +1047,37 @@ void bipolar_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq,uint3
           adi_GPIO_SetHigh(m2_portpin.Port,m2_portpin.Pins);
         }
         else {
-          adi_GPIO_SetLow(m2_portpin.Port,m2_portpin.Pins);  
+          adi_GPIO_SetLow(m2_portpin.Port,m2_portpin.Pins);
         }
         if (mx3_assignment[i] > 0) {
           adi_GPIO_SetHigh(m3_portpin.Port,m3_portpin.Pins);
         }
         else {
           adi_GPIO_SetLow(m3_portpin.Port,m3_portpin.Pins);
-        }        
+        }
         if (mx4_assignment[i] > 0) {
           adi_GPIO_SetHigh(m4_portpin.Port,m4_portpin.Pins);
         }
         else {
           adi_GPIO_SetLow(m4_portpin.Port,m4_portpin.Pins);
-        }      
-      }  // end of for loop for setting multiplexers. 
-      
-      // Now the multiplexers are set, take a measurement. 
-      // Get a measurement:  
-      // 1. calibrate (only the first time) 
+        }
+      }  // end of for loop for setting multiplexers.
+
+      // Now the multiplexers are set, take a measurement.
+      // Get a measurement:
+      // 1. calibrate (only the first time)
       // 2. sequence enable
-      // 3. take measurement. 
+      // 3. take measurement.
       // 4. sequence disable
       // 5. put result into new results table
       // adi_AFE_EnableSoftwareCRC(hDevice, true);
-      /* Perform the Impedance measurement */      
-      
-      if (ADI_AFE_SUCCESS != adi_AFE_RunSequence(hDevice, seq, (uint16_t *)temp_dft_results, DFT_RESULTS_COUNT)) 
+      /* Perform the Impedance measurement */
+
+      if (ADI_AFE_SUCCESS != adi_AFE_RunSequence(hDevice, seq, (uint16_t *)temp_dft_results, DFT_RESULTS_COUNT))
       {
         PRINT("FAILED Impedance Measurement");
-      }   
-                     
+      }
+
       convert_dft_results(temp_dft_results, dft_results_q15, dft_results_q31);
       /* Use CMSIS function */
       arm_cmplx_mag_q31(dft_results_q31, temp_magnitude, DFT_RESULTS_COUNT / 2);
@@ -1089,11 +1089,11 @@ void bipolar_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq,uint3
       sprintf_fixed32(tmp, magnitude_result[0]);
       strcat(tmp,",");
       PRINT(tmp);
-            
-    } // END  e_config for loop. 
-    
 
-    PRINT("\r\n"); 
+    } // END  e_config for loop.
+
+
+    PRINT("\r\n");
     adi_UART_BufFlush(hUartDevice);
 }
 /***************************
@@ -1102,42 +1102,42 @@ void bipolar_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq,uint3
 
 ****************************/
 void init_mode_bipolar(void) {
-  
+
         /* Initialize GPIO */
     if (ADI_GPIO_SUCCESS != adi_GPIO_Init())
     {
         PRINT("adi_GPIO_Init");
     }
-    
+
     /* Enable GPIO output drivers */
     init_GPIO_ports();
-        
+
     /* Initialize the AFE API */
-    if (adi_AFE_Init(&hDevice)) 
+    if (adi_AFE_Init(&hDevice))
     {
         PRINT("adi_AFE_Init");
     }
 
     /* AFE power up */
-    if (adi_AFE_PowerUp(hDevice)) 
+    if (adi_AFE_PowerUp(hDevice))
     {
         PRINT("adi_AFE_PowerUp");
     }
 
     /* Excitation Channel Power-Up */
-    if (adi_AFE_ExciteChanPowerUp(hDevice)) 
+    if (adi_AFE_ExciteChanPowerUp(hDevice))
     {
         PRINT("adi_AFE_ExciteChanPowerUp");
     }
 
     /* TIA Channel Calibration */
-    if (adi_AFE_TiaChanCal(hDevice)) 
+    if (adi_AFE_TiaChanCal(hDevice))
     {
         PRINT("adi_AFE_TiaChanCal");
     }
 
     /* Excitation Channel Calibration (Attenuation Enabled) */
-    if (adi_AFE_ExciteChanCalAtten(hDevice)) 
+    if (adi_AFE_ExciteChanCalAtten(hDevice))
     {
         PRINT("adi_AFE_ExciteChanCalAtten");
     }
@@ -1151,63 +1151,63 @@ void init_mode_bipolar(void) {
     /* FCW and sine amplitude settings                                          */
     adi_AFE_EnableSoftwareCRC(hDevice, true);
     int16_t             dft_results[DFT_RESULTS_COUNT];
-    if (ADI_AFE_SUCCESS != adi_AFE_RunSequence(hDevice, seq_afe_poweritup_bipolar, (uint16_t *)dft_results, DFT_RESULTS_COUNT)) 
+    if (ADI_AFE_SUCCESS != adi_AFE_RunSequence(hDevice, seq_afe_poweritup_bipolar, (uint16_t *)dft_results, DFT_RESULTS_COUNT))
     {
       PRINT("AFE PROBLEM! ");
-    }          
+    }
     PRINT("FINISHED SET UP \n");
-    
-  
+
+
 };
 /***************************
 
-    This initializes bioimpedance spectroscopy parameters. 
+    This initializes bioimpedance spectroscopy parameters.
 
 ****************************/
 void init_mode_bis(void) {
-  
+
    uint32_t            offset_code;
-   uint32_t            gain_code;       
-  
+   uint32_t            gain_code;
+
     /* Initialize the AFE API */
-    if (ADI_AFE_SUCCESS != adi_AFE_Init(&hDevice)) 
+    if (ADI_AFE_SUCCESS != adi_AFE_Init(&hDevice))
     {
         FAIL("Init");
     }
 
     /* Set RCAL and RTIA values */
-    if (ADI_AFE_SUCCESS != adi_AFE_SetRcal(hDevice, RCAL)) 
+    if (ADI_AFE_SUCCESS != adi_AFE_SetRcal(hDevice, RCAL))
     {
         FAIL("adi_AFE_SetRcal");
     }
-    if (ADI_AFE_SUCCESS != adi_AFE_SetRtia(hDevice, RTIA)) 
+    if (ADI_AFE_SUCCESS != adi_AFE_SetRtia(hDevice, RTIA))
     {
         FAIL("adi_AFE_SetTia");
     }
 
     /* AFE power up */
-    if (ADI_AFE_SUCCESS != adi_AFE_PowerUp(hDevice)) 
+    if (ADI_AFE_SUCCESS != adi_AFE_PowerUp(hDevice))
     {
         FAIL("adi_AFE_PowerUp");
     }
 
     /* Delay to ensure Vbias is stable */
-    delay(2000000);                                                             
+    delay(2000000);
 
     /* Temp Channel Calibration */
-    if (ADI_AFE_SUCCESS != adi_AFE_TempSensChanCal(hDevice)) 
+    if (ADI_AFE_SUCCESS != adi_AFE_TempSensChanCal(hDevice))
     {
         PRINT("adi_AFE_TempSensChanCal");
     }
-    
+
     /* Auxiliary Channel Calibration */
-    if (ADI_AFE_SUCCESS != adi_AFE_AuxChanCal(hDevice)) 
+    if (ADI_AFE_SUCCESS != adi_AFE_AuxChanCal(hDevice))
     {
         PRINT("adi_AFE_AuxChanCal");
-    }    
+    }
 
     /* Excitation Channel Power-Up */
-    if (ADI_AFE_SUCCESS != adi_AFE_ExciteChanPowerUp(hDevice)) 
+    if (ADI_AFE_SUCCESS != adi_AFE_ExciteChanPowerUp(hDevice))
     {
         FAIL("adi_AFE_ExciteChanPowerUp");
     }
@@ -1229,72 +1229,72 @@ void init_mode_bis(void) {
     if (ADI_AFE_SUCCESS != adi_AFE_WriteCalibrationRegister(hDevice, ADI_AFE_CAL_REG_ADC_OFFSET_TIA, offset_code))
     {
         FAIL("adi_AFE_WriteCalibrationRegister, offset");
-    }    
-  
-  
+    }
+
+
 }
 /***************************
-    This initializes 32 electrode imaging parameters. 
+    This initializes 32 electrode imaging parameters.
 
 ****************************/
 void init_mode_tetramux(void) {
 
    uint32_t            offset_code;
-   uint32_t            gain_code;     
+   uint32_t            gain_code;
 
     /* Initialize GPIO */
     if (ADI_GPIO_SUCCESS != adi_GPIO_Init())
     {
         PRINT("adi_GPIO_Init");
     }
-    
+
     /* Enable GPIO output drivers */
     init_GPIO_ports();
-        
+
     /* Initialize the AFE API */
-    if (ADI_AFE_SUCCESS != adi_AFE_Init(&hDevice)) 
+    if (ADI_AFE_SUCCESS != adi_AFE_Init(&hDevice))
     {
         PRINT("Init");
     }
 
     /* Set RCAL and RTIA values */
-    if (ADI_AFE_SUCCESS != adi_AFE_SetRcal(hDevice, RCAL)) 
+    if (ADI_AFE_SUCCESS != adi_AFE_SetRcal(hDevice, RCAL))
     {
         PRINT("adi_AFE_SetRcal");
     }
-    if (ADI_AFE_SUCCESS != adi_AFE_SetRtia(hDevice, RTIA)) 
+    if (ADI_AFE_SUCCESS != adi_AFE_SetRtia(hDevice, RTIA))
     {
         PRINT("adi_AFE_SetTia");
     }
 
     /* AFE power up */
-    if (ADI_AFE_SUCCESS != adi_AFE_PowerUp(hDevice)) 
+    if (ADI_AFE_SUCCESS != adi_AFE_PowerUp(hDevice))
     {
         PRINT("adi_AFE_PowerUp");
     }
 
     /* Delay to ensure Vbias is stable */
-    delay(2000000);                                                             
+    delay(2000000);
 
-    // This writes into some registers // 
+    // This writes into some registers //
     /* Temp Channel Calibration */
-    if (ADI_AFE_SUCCESS != adi_AFE_TempSensChanCal(hDevice)) 
+    if (ADI_AFE_SUCCESS != adi_AFE_TempSensChanCal(hDevice))
     {
         PRINT("adi_AFE_TempSensChanCal");
     }
-    
+
     /* Auxiliary Channel Calibration */
-    if (ADI_AFE_SUCCESS != adi_AFE_AuxChanCal(hDevice)) 
+    if (ADI_AFE_SUCCESS != adi_AFE_AuxChanCal(hDevice))
     {
         PRINT("adi_AFE_AuxChanCal");
-    }    
+    }
 
     /* Excitation Channel Power-Up */
-    if (ADI_AFE_SUCCESS != adi_AFE_ExciteChanPowerUp(hDevice)) 
+    if (ADI_AFE_SUCCESS != adi_AFE_ExciteChanPowerUp(hDevice))
     {
         PRINT("adi_AFE_ExciteChanPowerUp");
     }
-    
+
     /* TempCal results will be used to set the TIA calibration registers. These */
     /* values will ensure the ratio between current and voltage is exactly 1.5  */
     if (ADI_AFE_SUCCESS != adi_AFE_ReadCalibrationRegister(hDevice, ADI_AFE_CAL_REG_ADC_GAIN_TEMP_SENS, &gain_code))
@@ -1318,21 +1318,21 @@ void init_mode_tetramux(void) {
     seq_afe_poweritup[3] = SEQ_MMR_WRITE(REG_AFE_AFE_WG_FCW, FCW);
     /* Update sine amplitude in the sequence */
     seq_afe_poweritup[4] = SEQ_MMR_WRITE(REG_AFE_AFE_WG_AMPLITUDE, SINE_AMPLITUDE);
-      
+
     /* Recalculate CRC in software for the AC measurement, because we changed   */
     /* FCW and sine amplitude settings.                                         */
     adi_AFE_EnableSoftwareCRC(hDevice, true);
     int16_t             dft_results[DFT_RESULTS_COUNT]     = {0};
-    if (ADI_AFE_SUCCESS != adi_AFE_RunSequence(hDevice, seq_afe_poweritup, (uint16_t *)dft_results, DFT_RESULTS_COUNT)) 
+    if (ADI_AFE_SUCCESS != adi_AFE_RunSequence(hDevice, seq_afe_poweritup, (uint16_t *)dft_results, DFT_RESULTS_COUNT))
     {
      PRINT("AFE PROBLEM!");
-    }          
-  
+    }
+
 }
 
 void init_GPIO_ports(void) {
-  
-    // Enable all 4 multiplexer ports.  
+
+    // Enable all 4 multiplexer ports.
     if (ADI_GPIO_SUCCESS != adi_GPIO_SetPullUpEnable (ADI_GPIO_PORT_1,ADI_GPIO_PIN_5, false))
     {
       PRINT("adi_GPIO_SetInputEnable (led_DISPLAY)");
@@ -1344,23 +1344,23 @@ void init_GPIO_ports(void) {
     if (ADI_GPIO_SUCCESS != adi_GPIO_SetInputEnable(ADI_GPIO_PORT_1,ADI_GPIO_PIN_5, true))
     {
       PRINT("adi_GPIO_SetInputEnable (led_DISPLAY)");
-    }    
+    }
 
-        
+
     if (ADI_GPIO_SUCCESS != adi_GPIO_SetPullUpEnable (ADI_GPIO_PORT_1,ADI_GPIO_PIN_11, false))
     {
       PRINT("adi_GPIO_SetInputEnable (led_DISPLAY)");
-    }    
+    }
     if (ADI_GPIO_SUCCESS != adi_GPIO_SetOutputEnable(ADI_GPIO_PORT_1,ADI_GPIO_PIN_11, true))
     {
         PRINT("adi_GPIO_SetOutputEnable (1.11) FAILED");
-    }    
+    }
     if (ADI_GPIO_SUCCESS != adi_GPIO_SetInputEnable(ADI_GPIO_PORT_1,ADI_GPIO_PIN_11, true))
     {
       PRINT("adi_GPIO_SetInputEnable (led_DISPLAY)");
-    }        
-    
-    
+    }
+
+
     if (ADI_GPIO_SUCCESS != adi_GPIO_SetPullUpEnable (ADI_GPIO_PORT_3,ADI_GPIO_PIN_12, false))
     {
       PRINT("adi_GPIO_SetInputEnable (led_DISPLAY)");
@@ -1372,8 +1372,8 @@ void init_GPIO_ports(void) {
     if (ADI_GPIO_SUCCESS != adi_GPIO_SetInputEnable(ADI_GPIO_PORT_3,ADI_GPIO_PIN_12, true))
     {
       PRINT("adi_GPIO_SetInputEnable (led_DISPLAY)");
-    }         
-    
+    }
+
     if (ADI_GPIO_SUCCESS != adi_GPIO_SetPullUpEnable (ADI_GPIO_PORT_2,ADI_GPIO_PIN_6, false))
     {
       PRINT("adi_GPIO_SetInputEnable (led_DISPLAY)");
@@ -1381,28 +1381,28 @@ void init_GPIO_ports(void) {
     if (ADI_GPIO_SUCCESS != adi_GPIO_SetOutputEnable(ADI_GPIO_PORT_2,ADI_GPIO_PIN_6, true))
     {
         PRINT("adi_GPIO_SetOutputEnable (2.6) FAILED");
-    }        
+    }
     if (ADI_GPIO_SUCCESS != adi_GPIO_SetInputEnable(ADI_GPIO_PORT_2,ADI_GPIO_PIN_6, true))
     {
       PRINT("adi_GPIO_SetInputEnable (led_DISPLAY)");
-    }         
-    
-    PinMap m1_portpin;  
-    PinMap m2_portpin;  
-    PinMap m3_portpin;  
-    PinMap m4_portpin;  
+    }
+
+    PinMap m1_portpin;
+    PinMap m2_portpin;
+    PinMap m3_portpin;
+    PinMap m4_portpin;
     char                porttest[MSG_MAXLEN_M3] = {0};
-    sprintf(porttest, "%s:", "port test failure list: ");     
-    
-    /* with error messages for every single  GPIO enable */ 
-    for (int i=0;i<5;i++) {   
-      
+    sprintf(porttest, "%s:", "port test failure list: ");
+
+    /* with error messages for every single  GPIO enable */
+    for (int i=0;i<5;i++) {
+
         char    ptmp[50]={0};
-        m1_portpin = m1_configuration[i]; // first one is a4,a3,a2,a1,a0. 
-        m2_portpin = m2_configuration[i]; // second one is        
-        m3_portpin = m3_configuration[i]; // third one is          
-        m4_portpin = m4_configuration[i]; // fourth one is 
-        
+        m1_portpin = m1_configuration[i]; // first one is a4,a3,a2,a1,a0.
+        m2_portpin = m2_configuration[i]; // second one is
+        m3_portpin = m3_configuration[i]; // third one is
+        m4_portpin = m4_configuration[i]; // fourth one is
+
         if (ADI_GPIO_SUCCESS != adi_GPIO_SetPullUpEnable (m1_portpin.Port, m1_portpin.Pins, false)) {
           PRINT ("Problem with setting pull up enable");
         }
@@ -1410,25 +1410,25 @@ void init_GPIO_ports(void) {
         {
           sprintf(ptmp,"%d . %d, ", m1_portpin.Port, m1_portpin.Pins);
           strcat(porttest,ptmp);
-        }              
+        }
         if (ADI_GPIO_SUCCESS != adi_GPIO_SetInputEnable(m1_portpin.Port, m1_portpin.Pins, true))
         {
           PRINT("adi_GPIO_SetInputEnable (led_DISPLAY)");
         }
-  
+
         if (ADI_GPIO_SUCCESS != adi_GPIO_SetPullUpEnable (m2_portpin.Port, m2_portpin.Pins, false)) {
           PRINT ("Problem with setting pull up enable");
-        }        
+        }
         if (ADI_GPIO_SUCCESS != adi_GPIO_SetOutputEnable(m2_portpin.Port, m2_portpin.Pins, true))
         {
           sprintf(ptmp,"%d . %d, ", m2_portpin.Port, m2_portpin.Pins);
           strcat(porttest,ptmp);
-        }     
+        }
         if (ADI_GPIO_SUCCESS != adi_GPIO_SetInputEnable(m2_portpin.Port, m2_portpin.Pins, true))
         {
           PRINT("adi_GPIO_SetInputEnable (led_DISPLAY)");
-        }        
-        
+        }
+
         if (ADI_GPIO_SUCCESS != adi_GPIO_SetPullUpEnable (m3_portpin.Port, m3_portpin.Pins, false)) {
           PRINT ("Problem with setting pull up enable");
         }
@@ -1436,12 +1436,12 @@ void init_GPIO_ports(void) {
         {
           sprintf(ptmp,"%d . %d, ", m3_portpin.Port, m3_portpin.Pins);
           strcat(porttest,ptmp);
-        }               
+        }
                 if (ADI_GPIO_SUCCESS != adi_GPIO_SetInputEnable(m3_portpin.Port, m3_portpin.Pins, true))
         {
           PRINT("adi_GPIO_SetInputEnable (led_DISPLAY)");
         }
-        
+
         if (ADI_GPIO_SUCCESS != adi_GPIO_SetPullUpEnable (m4_portpin.Port, m4_portpin.Pins, false)) {
           PRINT ("Problem with setting pull up enable");
         }
@@ -1449,12 +1449,12 @@ void init_GPIO_ports(void) {
         {
           sprintf(ptmp,"%d . %d, ", m4_portpin.Port, m4_portpin.Pins);
           strcat(porttest,ptmp);
-        }            
+        }
         if (ADI_GPIO_SUCCESS != adi_GPIO_SetInputEnable(m4_portpin.Port, m4_portpin.Pins, true))
         {
           PRINT("adi_GPIO_SetInputEnable (led_DISPLAY)");
-        }        
-        
+        }
+
      }
      //PRINT(porttest);
 }

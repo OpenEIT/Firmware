@@ -246,6 +246,8 @@ int main(void)
       init_mode_bipolar();
       print_status(6);
       adi_UART_BufFlush(hUartDevice);
+      RxBuffer[0] = 0;  /* BufFlush resets the driver's indices but not the bytes, */
+      RxBuffer[1] = 0;  /* so clear them or this command re-runs every loop.       */
     }
     else if (RxBuffer[0] == 'g'  && RxBuffer[1] == '\n' )  // Bipolar Time series Imaging
     {
@@ -253,11 +255,15 @@ int main(void)
       init_mode_bipolar();
       print_status(7);
       adi_UART_BufFlush(hUartDevice);
+      RxBuffer[0] = 0;  /* BufFlush resets the driver's indices but not the bytes, */
+      RxBuffer[1] = 0;  /* so clear them or this command re-runs every loop.       */
     }
     else if (RxBuffer[0] == 'v'  && RxBuffer[1] == '\n' )  // Report firmware version / status
     {
       print_status(mode);
       adi_UART_BufFlush(hUartDevice);
+      RxBuffer[0] = 0;  /* BufFlush resets the driver's indices but not the bytes, */
+      RxBuffer[1] = 0;  /* so clear them or this command re-runs every loop.       */
     }
     else {
       // clears out UART buffer in case user presses random stuff a few times.

@@ -37,6 +37,24 @@ After a reset, the board prints `OpenEIT` and starts in **16-electrode imaging**
 | `e` | **32-electrode imaging** (tetrapolar) | 896 measurements per frame |
 | `f` | Bipolar imaging (16 electrodes) | Two-wire measurements |
 | `g` | Bipolar time series | Two-wire time series |
+| `v` | *Status query* | Prints the status line (below) without changing mode |
+
+### Status line
+
+At boot, after every mode change, and when you send `v`, the board prints a status line:
+
+```
+#OpenEIT fw=2.0.0 git=5eff0ee mode=d n=192
+```
+
+| Field | Meaning |
+|---|---|
+| `fw` | Firmware version (`FW_VERSION` in `Source/version.h`). Bump it when the data format changes |
+| `git` | The git commit the firmware was built from. It ends in `-dirty` if there were uncommitted changes |
+| `mode` | The current mode letter |
+| `n` | The number of values in each data line in this mode: `a` 1, `b` 2 (frequency and magnitude), `c` 32, `d` 192, `e` 896, `f` 192, `g` 1 |
+
+The OpenEIT dashboard asks for this line when it connects, and drops any frame whose length doesn't match `n`. The line contains no `:`, so older dashboards ignore it.
 
 The excitation frequency for imaging and time series is set by `FREQ` in `Source/modes.h`. It is currently 25 kHz.
 

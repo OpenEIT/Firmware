@@ -51,6 +51,7 @@ License Agreement.
 #include "lookup.h"
 #include "gpio.h"
 #include "modes.h"
+#include "version.h"
 
 #include <ADuCM350_device.h>
 
@@ -99,6 +100,7 @@ void                    convert_dft_results     (int16_t *dft_results, q15_t *df
 void                    sprintf_fixed32         (char *out, fixed32_t in);
 void                    print_MagnitudePhase    (char *text, fixed32_t magnitude, fixed32_t phase);
 void                    test_print              (char *pBuffer);
+void                    print_status            (int16_t mode);
 ADI_UART_RESULT_TYPE    uart_Init               (void);
 ADI_UART_RESULT_TYPE    uart_Init_Simple        (void);
 ADI_UART_RESULT_TYPE    uart_UnInit             (void);
@@ -158,9 +160,7 @@ int main(void)
   }
 
   //PRINT("OpenEIT\n");
-  char msg1[300] = {0};
-  strcat(msg1, "OpenEIT\n");
-  PRINT(msg1);
+  print_status(4);   /* boots into mode 4 (d): 16-electrode imaging */
   uint16_t numbytes = 2;
   bStopFlag = true;
   rxSize = 2;
@@ -191,6 +191,7 @@ int main(void)
       adi_GPIO_UnInit();
       adi_AFE_UnInit(hDevice);
       PRINT("mode 1: time series\n");
+      print_status(1);
       init_mode_tetramux();
       adi_UART_BufFlush(hUartDevice);
     }
@@ -203,6 +204,7 @@ int main(void)
       mode = 2;
       init_mode_bis();
       PRINT("end initialize\n");
+      print_status(2);
       adi_UART_BufFlush(hUartDevice);
     }
     else if (RxBuffer[0] == 'c'  && RxBuffer[1] == '\n' && mode !=3)  // 8 electrode Tetrapolar Imaging
@@ -212,6 +214,7 @@ int main(void)
       adi_GPIO_UnInit();
       adi_AFE_UnInit(hDevice);
       PRINT("mode 3: 8 electrode imaging\n");
+      print_status(3);
       init_mode_tetramux();
       adi_UART_BufFlush(hUartDevice);
     }
@@ -222,6 +225,7 @@ int main(void)
       adi_GPIO_UnInit();
       adi_AFE_UnInit(hDevice);
       PRINT("mode 4: 16 electrode imaging\n");
+      print_status(4);
       init_mode_tetramux();
       adi_UART_BufFlush(hUartDevice);
     }
@@ -231,7 +235,8 @@ int main(void)
       // Reset everything.
       adi_GPIO_UnInit();
       adi_AFE_UnInit(hDevice);
-      PRINT("mode 3: 32 electrode imaging\n");
+      PRINT("mode 5: 32 electrode imaging\n");
+      print_status(5);
       init_mode_tetramux();
       adi_UART_BufFlush(hUartDevice);
     }
@@ -239,12 +244,19 @@ int main(void)
     {
       mode = 6;
       init_mode_bipolar();
+      print_status(6);
       adi_UART_BufFlush(hUartDevice);
     }
     else if (RxBuffer[0] == 'g'  && RxBuffer[1] == '\n' )  // Bipolar Time series Imaging
     {
       mode = 7;
       init_mode_bipolar();
+      print_status(7);
+      adi_UART_BufFlush(hUartDevice);
+    }
+    else if (RxBuffer[0] == 'v'  && RxBuffer[1] == '\n' )  // Report firmware version / status
+    {
+      print_status(mode);
       adi_UART_BufFlush(hUartDevice);
     }
     else {
@@ -553,6 +565,35 @@ void print_MagnitudePhase(char *text, fixed32_t magnitude, fixed32_t phase) {
 
 
 /* Helper function for printing a string to UART or Std. Output */
+/******************************************************************************
+    Status line: identifies the firmware and the data format of the current mode.
+
+    #OpenEIT fw=2.0.0 git=5eff0ee mode=d n=192
+
+    n is the number of numeric values in each data line, as the dashboard
+    parses it. The line deliberately contains no ':' so dashboards that do not
+    know about it discard it instead of treating it as data.
+*****************************************************************************/
+void print_status (int16_t mode) {
+    static const char     letters[] = "?abcdefg";
+    static const uint16_t nvalues[] = {
+        0,
+        1,                          /* a: time series, 1 magnitude per line          */
+        2,                          /* b: spectroscopy, "freq;magnitude" per line    */
+        NO_MEASURES_8_OPPOSITION,   /* c: 8-electrode imaging                        */
+        NO_MEASURES_16_OPPOSITION,  /* d: 16-electrode imaging                       */
+        NO_MEASURES_32_OPPOSITION,  /* e: 32-electrode imaging                       */
+        NO_MEASURES_16_OPPOSITION,  /* f: bipolar imaging, 16 electrodes             */
+        1                           /* g: bipolar time series                        */
+    };
+    char msg[96];
+    int16_t m = (mode >= 1 && mode <= 7) ? mode : 0;
+
+    sprintf(msg, "#OpenEIT fw=%s git=%s mode=%c n=%u\r\n",
+            FW_VERSION, FW_GIT, letters[m], (unsigned)nvalues[m]);
+    PRINT(msg);
+}
+
 void test_print (char *pBuffer) {
 #if (1 == USE_UART_FOR_DATA)
     int16_t size;

@@ -36,7 +36,7 @@ SRC      := $(APP_SRC) $(SDK_SRC) $(DSP_SRC) $(SYS_SRC)
 OBJ      := $(addprefix $(BUILD)/,$(notdir $(SRC:.c=.o)))
 vpath %.c $(sort $(dir $(SRC)))
 
-INC      := -I$(ROOT)/Source -I$(ROOT)/sdk/inc -I$(ROOT)/sdk/inc/config \
+INC      := -I$(BUILD) -I$(ROOT)/Source -I$(ROOT)/sdk/inc -I$(ROOT)/sdk/inc/config \
             -Icmsis/Core/Include -Icmsis/DSP/Include -Icmsis/DSP/PrivateInclude
 
 # Same defines as the IAR Debug configuration.
@@ -62,6 +62,18 @@ all: $(BUILD)/$(PROJECT).hex $(BUILD)/$(PROJECT).bin
 $(BUILD):
 	@mkdir -p $@
 
+# Firmware git id for the "#OpenEIT fw=... git=..." status line.
+# build/fw_git.h is rewritten only when the id changes, so Spectra.c rebuilds
+# exactly when it needs to.
+FW_GIT   := $(shell git describe --always --dirty 2>/dev/null || echo unknown)
+
+$(BUILD)/fw_git.h: FORCE | $(BUILD)
+	@echo '#define FW_GIT "$(FW_GIT)"' > $@.tmp
+	@cmp -s $@.tmp $@ || cp $@.tmp $@
+	@rm -f $@.tmp
+
+$(BUILD)/Spectra.o: $(BUILD)/fw_git.h
+
 $(BUILD)/%.o: %.c | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -86,4 +98,5 @@ clean:
 
 -include $(OBJ:.o=.d)
 
-.PHONY: all clean flash check
+.PHONY: all clean flash check FORCE
+FORCE:

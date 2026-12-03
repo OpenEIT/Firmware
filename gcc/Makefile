@@ -16,6 +16,7 @@ CC       := $(CROSS)gcc
 OBJCOPY  := $(CROSS)objcopy
 SIZE     := $(CROSS)size
 JLINK    ?= JLinkExe
+PYTHON   ?= python3
 
 ROOT     := ..
 BUILD    := build
@@ -75,10 +76,10 @@ $(BUILD)/$(PROJECT).bin: $(BUILD)/$(PROJECT).elf
 	$(OBJCOPY) -O binary --gap-fill 0xFF $< $@
 
 check: $(BUILD)/$(PROJECT).hex
-	python3 check_image.py $<
+	$(PYTHON) check_image.py $<
 
 flash: $(BUILD)/$(PROJECT).hex
-	$(JLINK) -device ADuCM350 -if SWD -speed 4000 -autoconnect 1 -CommandFile flash.jlink
+	"$(JLINK)" -device ADuCM350 -if SWD -speed 4000 -autoconnect 1 -CommandFile flash.jlink
 
 clean:
 	rm -rf $(BUILD)

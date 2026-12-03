@@ -10,6 +10,15 @@ make check      # checks the image against the ADuCM350 boot rules
 make flash      # J-Link. Unplug the board's USB first (FTDI RTS/CTS share the SWD pins)
 ```
 
+**Windows:** install the toolchain, make and Python with winget (`Arm.GnuArmEmbeddedToolchain`, `ezwinports.make`, `Python.Python.3.12`). Run the build from Git Bash or an MSYS2 shell, not PowerShell. Pass the J-Link and Python names explicitly:
+
+```sh
+make flash JLINK="/c/Program Files/SEGGER/JLink_V998/JLink.exe"
+make check PYTHON=python
+```
+
+**Status:** flashed and confirmed working on a Spectra board on 3 Dec 2026. The board streamed frames to the OpenEIT dashboard.
+
 ## Why the SES port didn't boot
 
 1. **The page-0 signature wasn't kept free.**

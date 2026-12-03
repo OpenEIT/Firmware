@@ -1,0 +1,7 @@
+r
+h
+loadfile build/openeit.hex
+verifybin build/openeit.bin 0x0
+r
+g
+qc

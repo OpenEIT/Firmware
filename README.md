@@ -3,7 +3,7 @@ EIT Firmware
 
 Firmware for the Spectra / OpenEIT ADuCM350 board. It builds with free, open tools only: `arm-none-eabi-gcc` and `make`. IAR and Segger Embedded Studio aren't needed.
 
-Build and flash instructions are in [gcc/README.md](gcc/README.md). In short:
+**Step-by-step setup, build and flash guide (Windows, macOS, Linux): [gcc/README.md](gcc/README.md).** In short:
 
 ```sh
 cd gcc

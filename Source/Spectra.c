@@ -40,6 +40,7 @@ License Agreement.
 #include <stddef.h>  // for 'NULL'
 #include <stdio.h>   // for scanf
 #include <string.h>  // for strncmp
+#include <stdlib.h>  // for strtoul
 #include <stdint.h>
 
 #include "arm_math.h"
@@ -71,13 +72,27 @@ License Agreement.
 /* Helper macro for printing strings to UART or Std. Output */
 #define PRINT(s)                    test_print(s)
 
-/* Size of Tx and Rx buffers */
-#define RX_BUFFER_SIZE     2
+/* Size of Tx and Rx buffers. RX is the UART driver's ring buffer; commands are */
+/* assembled from it into cmd_line by cmd_poll(), one line at a time.           */
+#define RX_BUFFER_SIZE     64
 #define TX_BUFFER_SIZE     100
+#define TX_CHUNK           90     /* adi_UART_BufTx refuses writes larger than TX_BUFFER_SIZE */
+#define CMD_LINE_MAX       32
 
 /* Rx and Tx buffers */
 static uint8_t RxBuffer[RX_BUFFER_SIZE];
 static uint8_t TxBuffer[TX_BUFFER_SIZE];
+
+/* Command line assembled from the RX ring: letter, optional arguments, '\n' */
+static char     cmd_line[CMD_LINE_MAX];
+static uint8_t  cmd_len;
+static _Bool    cmd_overflow;
+
+/* Raw ADC capture ('r' command): up to two 1024-sample DMA cycles, in RAM1 */
+#define RAW_MAX_SAMPLES    2048
+#define RAW_FS             160000   /* ADC conversion rate, samples/s           */
+#define RAW_CLKS_PER_SMP   (16000000 / RAW_FS)
+static uint16_t raw_buf[RAW_MAX_SAMPLES] __attribute__((section(".volatile_ram"), aligned(4)));
 
 /* UART Handle */
 ADI_UART_HANDLE      hUartDevice;
@@ -120,13 +135,17 @@ void                    init_mode_bipolar       (void);
 void                    time_series_bipolar(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq);
 fixed32_t               calculate_bipolar_magnitude     (q31_t magnitude_rcal, q31_t magnitude_z);
 void                    bipolar_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq,uint32_t n_el);
+static _Bool            cmd_poll                (void);
+static void             uart_tx_wait            (void);
+static void             set_electrodes          (const int16_t *e);
+static const int16_t   *electrode_entry         (uint32_t n_el, uint32_t index);
+static uint32_t         measures_for            (uint32_t n_el);
+static void             raw_capture             (int16_t mode, const char *args);
 
 int main(void)
 {
 
   ADI_UART_RESULT_TYPE uartResult;
-  int16_t  rxSize;
-  int16_t  txSize;
   int16_t  mode = 0;
 
   /* Flag which indicates whether to stop the program */
@@ -164,127 +183,111 @@ int main(void)
 
   //PRINT("OpenEIT\n");
   print_status(4);   /* boots into mode 4 (d): 16-electrode imaging */
-  uint16_t numbytes = 2;
   bStopFlag = true;
-  rxSize = 2;
   mode   = 4;
   init_mode_tetramux();
 
   /* main processing loop */
   while (bStopFlag == true) // running
   {
+    /* Commands are lines: a letter, optional arguments, then '\n'. Bytes that */
+    /* arrive during a frame wait in the RX ring until the frame is done.      */
+    if (cmd_poll())
+    {
+      const char c   = cmd_line[0];
+      const _Bool solo = (cmd_line[1] == '\0');   /* a bare letter */
 
-    // only execute a blocking read buffer if something has been sent.
-    if (adi_UART_GetNumRxBytes(hUartDevice) > numbytes)
-    {
-      /* Read a character */
-      uartResult = adi_UART_BufRx(hUartDevice, RxBuffer, &rxSize);
-    }
-
-    /* Select 1,2,3 to enter into a different mode. */
-    if(RxBuffer[0] == 'a' && RxBuffer[1] == '\n' && mode != 1)  // Time-Series
-    {
-      mode = 1;
-      // Reset everything.
-      //re-initialize uart...
-      uart_UnInit();
-      adi_GPIO_ResetToPowerUp();
-      adi_initpinmux();
-      uart_Init();
-      adi_GPIO_UnInit();
-      adi_AFE_UnInit(hDevice);
-      PRINT("mode 1: time series\n");
-      print_status(1);
-      init_mode_tetramux();
-      adi_UART_BufFlush(hUartDevice);
-    }
-    else if (RxBuffer[0] == 'b' && RxBuffer[1] == '\n' && mode != 2)  // Bioimpedance Spectroscopy
-    {
-      // Reset everything.
-      adi_GPIO_UnInit();
-      adi_AFE_UnInit(hDevice);
-      PRINT("mode 2: bioimpedance spectroscopy\n");
-      mode = 2;
-      init_mode_bis();
-      PRINT("end initialize\n");
-      print_status(2);
-      adi_UART_BufFlush(hUartDevice);
-    }
-    else if (RxBuffer[0] == 'c'  && RxBuffer[1] == '\n' && mode !=3)  // 8 electrode Tetrapolar Imaging
-    {
-      mode = 3;
-      // Reset everything.
-      adi_GPIO_UnInit();
-      adi_AFE_UnInit(hDevice);
-      PRINT("mode 3: 8 electrode imaging\n");
-      print_status(3);
-      init_mode_tetramux();
-      adi_UART_BufFlush(hUartDevice);
-    }
-    else if (RxBuffer[0] == 'd'  && RxBuffer[1] == '\n' && mode !=4)  // 16 electrode Tetrapolar Imaging
-    {
-      mode = 4;
-      // Reset everything.
-      adi_GPIO_UnInit();
-      adi_AFE_UnInit(hDevice);
-      PRINT("mode 4: 16 electrode imaging\n");
-      print_status(4);
-      init_mode_tetramux();
-      adi_UART_BufFlush(hUartDevice);
-    }
-    else if (RxBuffer[0] == 'e'  && RxBuffer[1] == '\n' && mode !=5)  // 32 electrode Tetrapolar Imaging
-    {
-      mode = 5;
-      // Reset everything.
-      adi_GPIO_UnInit();
-      adi_AFE_UnInit(hDevice);
-      PRINT("mode 5: 32 electrode imaging\n");
-      print_status(5);
-      init_mode_tetramux();
-      adi_UART_BufFlush(hUartDevice);
-    }
-    else if (RxBuffer[0] == 'f'  && RxBuffer[1] == '\n' )  // Bipolar Imaging
-    {
-      mode = 6;
-      init_mode_bipolar();
-      print_status(6);
-      adi_UART_BufFlush(hUartDevice);
-      RxBuffer[0] = 0;  /* BufFlush resets the driver's indices but not the bytes, */
-      RxBuffer[1] = 0;  /* so clear them or this command re-runs every loop.       */
-    }
-    else if (RxBuffer[0] == 'g'  && RxBuffer[1] == '\n' )  // Bipolar Time series Imaging
-    {
-      mode = 7;
-      init_mode_bipolar();
-      print_status(7);
-      adi_UART_BufFlush(hUartDevice);
-      RxBuffer[0] = 0;  /* BufFlush resets the driver's indices but not the bytes, */
-      RxBuffer[1] = 0;  /* so clear them or this command re-runs every loop.       */
-    }
-    else if (RxBuffer[0] == 'u'  && RxBuffer[1] == '\n' )  // Firmware update: enter the UART bootloader
-    {
-#ifdef SPECTRA_BL_SUPPORT
-      if (bl_present())
+      if (c == 'a' && solo && mode != 1)  // Time-Series
       {
-        PRINT("#BOOTLOADER\r\n");
-        bl_enter();   /* does not return; the bootloader resets into the app when done */
+        mode = 1;
+        // Reset everything.
+        //re-initialize uart...
+        uart_tx_wait();
+        uart_UnInit();
+        adi_GPIO_ResetToPowerUp();
+        adi_initpinmux();
+        uart_Init();
+        adi_GPIO_UnInit();
+        adi_AFE_UnInit(hDevice);
+        PRINT("mode 1: time series\n");
+        print_status(1);
+        init_mode_tetramux();
       }
+      else if (c == 'b' && solo && mode != 2)  // Bioimpedance Spectroscopy
+      {
+        // Reset everything.
+        adi_GPIO_UnInit();
+        adi_AFE_UnInit(hDevice);
+        PRINT("mode 2: bioimpedance spectroscopy\n");
+        mode = 2;
+        init_mode_bis();
+        PRINT("end initialize\n");
+        print_status(2);
+      }
+      else if (c == 'c' && solo && mode != 3)  // 8 electrode Tetrapolar Imaging
+      {
+        mode = 3;
+        // Reset everything.
+        adi_GPIO_UnInit();
+        adi_AFE_UnInit(hDevice);
+        PRINT("mode 3: 8 electrode imaging\n");
+        print_status(3);
+        init_mode_tetramux();
+      }
+      else if (c == 'd' && solo && mode != 4)  // 16 electrode Tetrapolar Imaging
+      {
+        mode = 4;
+        // Reset everything.
+        adi_GPIO_UnInit();
+        adi_AFE_UnInit(hDevice);
+        PRINT("mode 4: 16 electrode imaging\n");
+        print_status(4);
+        init_mode_tetramux();
+      }
+      else if (c == 'e' && solo && mode != 5)  // 32 electrode Tetrapolar Imaging
+      {
+        mode = 5;
+        // Reset everything.
+        adi_GPIO_UnInit();
+        adi_AFE_UnInit(hDevice);
+        PRINT("mode 5: 32 electrode imaging\n");
+        print_status(5);
+        init_mode_tetramux();
+      }
+      else if (c == 'f' && solo)  // Bipolar Imaging
+      {
+        mode = 6;
+        init_mode_bipolar();
+        print_status(6);
+      }
+      else if (c == 'g' && solo)  // Bipolar Time series Imaging
+      {
+        mode = 7;
+        init_mode_bipolar();
+        print_status(7);
+      }
+      else if (c == 'u' && solo)  // Firmware update: enter the UART bootloader
+      {
+#ifdef SPECTRA_BL_SUPPORT
+        if (bl_present())
+        {
+          PRINT("#BOOTLOADER\r\n");
+          uart_tx_wait();
+          bl_enter();   /* does not return; the bootloader resets into the app when done */
+        }
 #endif
-      PRINT("#ERR no bootloader (app not built with BOOTLOADER=1)\r\n");
-      adi_UART_BufFlush(hUartDevice);
-      RxBuffer[0] = 0;
-      RxBuffer[1] = 0;
-    }
-    else if (RxBuffer[0] == 'v'  && RxBuffer[1] == '\n' )  // Report firmware version / status
-    {
-      print_status(mode);
-      adi_UART_BufFlush(hUartDevice);
-      RxBuffer[0] = 0;  /* BufFlush resets the driver's indices but not the bytes, */
-      RxBuffer[1] = 0;  /* so clear them or this command re-runs every loop.       */
-    }
-    else {
-      // clears out UART buffer in case user presses random stuff a few times.
-      adi_UART_BufFlush(hUartDevice);
+        PRINT("#ERR no bootloader (app not built with BOOTLOADER=1)\r\n");
+      }
+      else if (c == 'v' && solo)  // Report firmware version / status
+      {
+        print_status(mode);
+      }
+      else if (c == 'r' && (solo || cmd_line[1] == ' '))  // Raw ADC capture
+      {
+        raw_capture(mode, &cmd_line[1]);
+      }
+      /* Anything else (including a repeat of the current mode's letter) is ignored, */
+      /* as before.                                                                  */
     }
 
     if (mode == 1) {  // time series
@@ -933,56 +936,7 @@ void multiplex_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq,uin
         e = (int16_t *)electrode_configuration_32_adjacent[econf];
       }
 
-      // M1,M2,M3,M4 = 1,2,4,5
-      // U4, A-, m1, position 3
-      // U2, V-, m2, position 2
-      // U1, A+. m3, position 1
-      // U5, V+, m4, position 4
-      //
-      // e_conf file is written as A+,A-,V+,V-
-      // I've mapped them like this so the e_conf file matches the
-      // multiplexer assignement i.e. A+ -> A+ etc.
-      int16_t* mx1_assignment = (int16_t *)truth_table[e[1]];  // A- ->
-      int16_t* mx2_assignment = (int16_t *)truth_table[e[3]];  // V- ->
-      int16_t* mx3_assignment = (int16_t *)truth_table[e[0]];  // A+ ->
-      int16_t* mx4_assignment = (int16_t *)truth_table[e[2]];  // V+ ->
-
-      PinMap m1_portpin;
-      PinMap m2_portpin;
-      PinMap m3_portpin;
-      PinMap m4_portpin;
-      // A4 A3 A2 A1 A0
-      for (int i=0;i<5;i++) {
-        m1_portpin = m1_configuration[i]; // first one is a4,a3,a2,a1,a0.
-        m2_portpin = m2_configuration[i]; // second one is
-        m3_portpin = m3_configuration[i]; // third one is
-        m4_portpin = m4_configuration[i]; // fourth one is
-        // set the port pins on each multiplexer.
-        if (mx1_assignment[i] > 0) {
-          adi_GPIO_SetHigh(m1_portpin.Port, m1_portpin.Pins);
-        }
-        else {
-          adi_GPIO_SetLow(m1_portpin.Port, m1_portpin.Pins);
-        }
-        if (mx2_assignment[i] > 0) {
-          adi_GPIO_SetHigh(m2_portpin.Port,m2_portpin.Pins);
-        }
-        else {
-          adi_GPIO_SetLow(m2_portpin.Port,m2_portpin.Pins);
-        }
-        if (mx3_assignment[i] > 0) {
-          adi_GPIO_SetHigh(m3_portpin.Port,m3_portpin.Pins);
-        }
-        else {
-          adi_GPIO_SetLow(m3_portpin.Port,m3_portpin.Pins);
-        }
-        if (mx4_assignment[i] > 0) {
-          adi_GPIO_SetHigh(m4_portpin.Port,m4_portpin.Pins);
-        }
-        else {
-          adi_GPIO_SetLow(m4_portpin.Port,m4_portpin.Pins);
-        }
-      }  // end of for loop for setting multiplexers.
+      set_electrodes(e);   /* A+, A-, V+, V- onto the four ADG732 muxes */
 
       // Now the multiplexers are set, take a measurement.
       // Get a measurement:
@@ -1021,7 +975,7 @@ void multiplex_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq,uin
 
     //strcat(msg," \r\n");
     PRINT("\r\n");
-    adi_UART_BufFlush(hUartDevice);
+    uart_tx_wait();
 }
 /******************************************************************************
     Main code for the imaging function bipolar measurements(not tetrapolar).
@@ -1158,7 +1112,7 @@ void bipolar_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq,uint3
 
 
     PRINT("\r\n");
-    adi_UART_BufFlush(hUartDevice);
+    uart_tx_wait();
 }
 /***************************
 
@@ -1521,6 +1475,252 @@ void init_GPIO_ports(void) {
 
      }
      //PRINT(porttest);
+}
+
+
+/******************************************************************************
+    Serial commands are lines: a letter, optional arguments, then '\n' ('\r'
+    is ignored). cmd_poll() moves the bytes waiting in the UART driver's RX
+    ring into cmd_line without blocking, and returns true once cmd_line holds
+    a complete command. A line longer than CMD_LINE_MAX - 1 characters is
+    dropped whole. Anything still in the ring is left for the next call.
+*****************************************************************************/
+static _Bool cmd_poll(void) {
+    uint8_t c;
+    int16_t one;
+
+    while (adi_UART_GetNumRxBytes(hUartDevice) > 0) {
+        one = 1;
+        if (ADI_UART_SUCCESS != adi_UART_BufRx(hUartDevice, &c, &one)) {
+            return false;
+        }
+        if (c == '\r') {
+            continue;
+        }
+        if (c == '\n') {
+            _Bool ok = (!cmd_overflow) && (cmd_len > 0);
+            cmd_line[cmd_len] = '\0';
+            cmd_len = 0;
+            cmd_overflow = false;
+            if (ok) {
+                return true;
+            }
+            continue;
+        }
+        if (cmd_len < CMD_LINE_MAX - 1) {
+            cmd_line[cmd_len++] = (char)c;
+        }
+        else {
+            cmd_overflow = true;
+        }
+    }
+    return false;
+}
+
+/* Wait until everything queued for transmission has left the UART. Unlike   */
+/* adi_UART_BufFlush this keeps received bytes, so a command that arrives    */
+/* during a frame is still there when the frame ends.                        */
+static void uart_tx_wait(void) {
+    while (!(pADI_UART->COMLSR & COMLSR_TEMT))
+        ;
+}
+
+/* Print a string of any length: adi_UART_BufTx refuses more than            */
+/* TX_BUFFER_SIZE bytes in one call.                                         */
+static void print_long(const char *s) {
+    char    part[TX_CHUNK + 1];
+    size_t  left = strlen(s);
+
+    while (left) {
+        size_t k = (left > TX_CHUNK) ? TX_CHUNK : left;
+        memcpy(part, s, k);
+        part[k] = '\0';
+        PRINT(part);
+        s    += k;
+        left -= k;
+    }
+}
+
+/* Number of measurements per frame for 8, 16 or 32 electrodes */
+static uint32_t measures_for(uint32_t n_el) {
+    return (n_el == 8)  ? NO_MEASURES_8_OPPOSITION  :
+           (n_el == 16) ? NO_MEASURES_16_OPPOSITION :
+           (n_el == 32) ? NO_MEASURES_32_OPPOSITION : 0;
+}
+
+/* Electrode entry {A+, A-, V+, V-} for a measurement index, as imaging uses */
+static const int16_t *electrode_entry(uint32_t n_el, uint32_t index) {
+    if (n_el == 8) {
+        return electrode_configuration_8_opposition[index];
+    }
+    if (n_el == 16) {
+        return electrode_configuration_16_opposition[index];
+    }
+    return electrode_configuration_32_opposition[index];
+}
+
+/******************************************************************************
+    Set the four ADG732 address lines for one electrode entry e = {A+, A-, V+, V-}.
+
+    M1,M2,M3,M4 = 1,2,4,5
+    U4, A-, m1, position 3
+    U2, V-, m2, position 2
+    U1, A+. m3, position 1
+    U5, V+, m4, position 4
+
+    The electrode tables are written as A+,A-,V+,V- and mapped here so that
+    the table matches the multiplexer assignment, i.e. A+ -> A+ etc.
+*****************************************************************************/
+static void set_electrodes(const int16_t *e) {
+    const int16_t *mx1_assignment = truth_table[e[1]];  // A- ->
+    const int16_t *mx2_assignment = truth_table[e[3]];  // V- ->
+    const int16_t *mx3_assignment = truth_table[e[0]];  // A+ ->
+    const int16_t *mx4_assignment = truth_table[e[2]];  // V+ ->
+
+    // A4 A3 A2 A1 A0
+    for (int i = 0; i < 5; i++) {
+        PinMap m1_portpin = m1_configuration[i];
+        PinMap m2_portpin = m2_configuration[i];
+        PinMap m3_portpin = m3_configuration[i];
+        PinMap m4_portpin = m4_configuration[i];
+
+        if (mx1_assignment[i] > 0) adi_GPIO_SetHigh(m1_portpin.Port, m1_portpin.Pins);
+        else                       adi_GPIO_SetLow (m1_portpin.Port, m1_portpin.Pins);
+        if (mx2_assignment[i] > 0) adi_GPIO_SetHigh(m2_portpin.Port, m2_portpin.Pins);
+        else                       adi_GPIO_SetLow (m2_portpin.Port, m2_portpin.Pins);
+        if (mx3_assignment[i] > 0) adi_GPIO_SetHigh(m3_portpin.Port, m3_portpin.Pins);
+        else                       adi_GPIO_SetLow (m3_portpin.Port, m3_portpin.Pins);
+        if (mx4_assignment[i] > 0) adi_GPIO_SetHigh(m4_portpin.Port, m4_portpin.Pins);
+        else                       adi_GPIO_SetLow (m4_portpin.Port, m4_portpin.Pins);
+    }
+}
+
+/* Raw capture sequence: the imaging measurement's settings, with the DFT off */
+/* and the ADC converting long enough to fill the DMA. Entries marked *       */
+/* are patched by raw_capture(). The CRC is computed in software (enabled in  */
+/* init_mode_tetramux), so the header only needs the command count.           */
+static uint32_t seq_raw[] = {
+    9 << 16,      /* command count                                                        */
+    0x86007788,   /* DMUX_STATE = 8, PMUX_STATE = 8, NMUX_STATE = 7, TMUX_STATE = 7         */
+    0xA0000208,   /* * AFE_ADC_CFG: AN_A (0xA0000208) or TIA (0xA0000002)                   */
+    0x00000001,   /* * wait w: between the electrode switch and the first sample            */
+    0x80024EF0,   /* AFE_CFG: WAVEGEN_EN = 1 (normally already on)                          */
+    0x80024FF0,   /* AFE_CFG: ADC_CONV_EN = 1, DFT_EN = 0                                   */
+    0x00000000,   /* * wait (n + 32) samples                                                */
+    0x80024EF0,   /* AFE_CFG: ADC_CONV_EN = 0, WAVEGEN stays on                             */
+    0x86007788,   /* DMUX_STATE = 8, PMUX_STATE = 8, NMUX_STATE = 7, TMUX_STATE = 7         */
+    0x82000002,   /* AFE_SEQ_CFG: SEQ_EN = 0                                                */
+};
+
+/******************************************************************************
+    'r': raw ADC capture, in the imaging modes c, d and e.
+
+        r [i=<index>] [ch=v|i] [n=<samples>] [w=<us>]
+
+    i   measurement index in the mode's electrode table (default 0)
+    ch  v: AN_A, the voltage pair after the in-amp (default)
+        i: TIA, the drive current
+    n   number of samples at 160 kSPS, 1 to 2048 (default 1024)
+    w   microseconds from switching the electrodes to the first sample
+        (default 0, which shows the settling after a mux switch)
+
+    Prints two lines, then imaging carries on:
+        #RAW fw=2.1.0 mode=d i=0 el=0,8,1,9 ch=AN_A fs=160000 f=25000 n=1024 w=0 gain=1.494
+        #RAWDATA -12,431,...       (n signed codes: raw ADC code - 0x8000)
+    el is A+,A-,V+,V- (0-based). For ch=TIA the header gives rtia= instead of gain=.
+    Errors print one '#ERR raw ...' line. Neither line contains ':', so
+    imaging parsers ignore them.
+*****************************************************************************/
+static void raw_capture(int16_t mode, const char *args) {
+    static const char letters[] = "?abcdefg";
+    uint32_t    n_el  = (mode == 3) ? 8 : (mode == 4) ? 16 : (mode == 5) ? 32 : 0;
+    uint32_t    index = 0, n = 1024, w = 0;
+    _Bool       tia   = false;
+    char        line[TX_CHUNK + 16];
+    const char *p = args;
+
+    if (!n_el) {
+        PRINT("#ERR raw needs an imaging mode (c, d or e)\r\n");
+        return;
+    }
+
+    /* key=value arguments separated by spaces */
+    while (*p) {
+        char *end;
+        if (*p == ' ') {
+            p++;
+            continue;
+        }
+        if (p[0] == 'c' && p[1] == 'h' && p[2] == '=') {
+            if      (p[3] == 'i') tia = true;
+            else if (p[3] == 'v') tia = false;
+            else { PRINT("#ERR raw ch must be v or i\r\n"); return; }
+            p += 4;
+            continue;
+        }
+        if ((p[0] == 'i' || p[0] == 'n' || p[0] == 'w') && p[1] == '=') {
+            unsigned long v = strtoul(p + 2, &end, 10);
+            if (end == p + 2) { PRINT("#ERR raw bad number\r\n"); return; }
+            if      (p[0] == 'i') index = v;
+            else if (p[0] == 'n') n = v;
+            else                  w = v;
+            p = end;
+            continue;
+        }
+        PRINT("#ERR raw arguments are i=, ch=, n=, w=\r\n");
+        return;
+    }
+    if (index >= measures_for(n_el)) { PRINT("#ERR raw i out of range\r\n"); return; }
+    if (n < 1 || n > RAW_MAX_SAMPLES) { PRINT("#ERR raw n must be 1 to 2048\r\n"); return; }
+    if (w > 1000000)                  { PRINT("#ERR raw w must be at most 1000000\r\n"); return; }
+
+    const int16_t *e = electrode_entry(n_el, index);
+
+    seq_raw[2] = tia ? 0xA0000002 : 0xA0000208;
+    seq_raw[3] = w ? (w * 16) : 1;
+    seq_raw[6] = (n + 32) * RAW_CLKS_PER_SMP;
+
+    /* Data FIFO to raw ADC codes, and two DMA cycles of up to 1024 samples */
+    uint32_t src = (pADI_AFE->AFE_FIFO_CFG & BITM_AFE_AFE_FIFO_CFG_DATA_FIFO_SOURCE_SEL)
+                   >> BITP_AFE_AFE_FIFO_CFG_DATA_FIFO_SOURCE_SEL;
+    adi_AFE_SetDataFifoSource(hDevice, ADI_AFE_DATA_FIFO_SOURCE_ADC);
+    adi_AFE_SetDmaRxBufferMaxSize(hDevice, 1024, 1024);
+
+    set_electrodes(e);
+    ADI_AFE_RESULT_TYPE res = adi_AFE_RunSequence(hDevice, seq_raw, raw_buf, n);
+
+    adi_AFE_SetDmaRxBufferMaxSize(hDevice, 1024, 0);
+    adi_AFE_SetDataFifoSource(hDevice, (ADI_AFE_DATA_FIFO_SOURCE_TYPE)src);
+
+    if (ADI_AFE_SUCCESS != res) {
+        sprintf(line, "#ERR raw sequence failed (%d)\r\n", (int)res);
+        PRINT(line);
+        return;
+    }
+
+    char hdr[180];
+    int  k = sprintf(hdr, "#RAW fw=%s mode=%c i=%lu el=%d,%d,%d,%d ch=%s fs=%d f=%d n=%lu w=%lu ",
+                     FW_VERSION, letters[mode], (unsigned long)index, e[0], e[1], e[2], e[3],
+                     tia ? "TIA" : "AN_A", RAW_FS, FREQ, (unsigned long)n, (unsigned long)w);
+    if (tia) {
+        sprintf(hdr + k, "rtia=%d\r\n", RTIA);
+    }
+    else {
+        unsigned g = (unsigned)(INST_AMP_GAIN * 1000 + 0.5);
+        sprintf(hdr + k, "gain=%u.%03u\r\n", g / 1000, g % 1000);
+    }
+    print_long(hdr);
+
+    /* Data: one line, sent in pieces that fit the TX buffer */
+    int len = sprintf(line, "#RAWDATA ");
+    for (uint32_t s = 0; s < n; s++) {
+        len += sprintf(line + len, (s + 1 < n) ? "%d," : "%d\r\n", (int)raw_buf[s] - 0x8000);
+        if (len > TX_CHUNK - 10 || s + 1 == n) {
+            PRINT(line);
+            len = 0;
+            line[0] = '\0';
+        }
+    }
 }
 
 

@@ -19,6 +19,10 @@ from a fresh boot:
 Per-run value ratios against the first file (drift check):
     python bench_frames.py ratios bench/a.csv bench/b.csv ...
 
+Raw ADC capture (fw 2.1.0 or later, imaging mode c/d/e):
+    python bench_frames.py raw --i 0 --ch v --n 2048 --w 0
+        -> bench/raw/raw_i0_v_<date>.csv, and amplitude, settling and clipping printed
+
 The board must be in an imaging mode (c, d or e); the tool only listens,
 apart from one 'v' to read the firmware status line. Needs pyserial.
 """
@@ -270,6 +274,106 @@ def interleave_report(runs, images):
               f'twice the run-to-run change')
 
 
+def fw_tuple(status):
+    """'#OpenEIT fw=2.1.0 ...' -> (2, 1, 0); () if unknown."""
+    for tok in status.split():
+        if tok.startswith('fw='):
+            try:
+                return tuple(int(x) for x in tok[3:].split('-')[0].split('.'))
+            except ValueError:
+                return ()
+    return ()
+
+
+def tone(x, fs, f):
+    """Amplitude and phase (degrees) of frequency f in x (single-bin DFT)."""
+    re = sum(v * math.cos(2 * math.pi * f * k / fs) for k, v in enumerate(x))
+    im = -sum(v * math.sin(2 * math.pi * f * k / fs) for k, v in enumerate(x))
+    return 2 * math.hypot(re, im) / len(x), math.degrees(math.atan2(im, re))
+
+
+def raw_summary(hdr, x):
+    fs, f = float(hdr.get('fs', 160000)), float(hdr.get('f', 25000))
+    n = len(x)
+    mean = st.fmean(x)
+    print(f"  {n} samples  ch={hdr.get('ch')}  el={hdr.get('el')}  w={hdr.get('w')} us")
+    print(f"  min {min(x)}  max {max(x)}  mean {mean:.1f}  (full scale is -32768..32767)")
+    clip = sum(1 for v in x if v <= -32700 or v >= 32700)
+    print(f"  samples within 68 codes of full scale: {clip}")
+    # peak frequency near f: checks the sample rate as well as the excitation
+    best = max(((tone(x, fs, f + d)[0], f + d) for d in range(-1500, 1501, 50)))
+    amp, ph = tone(x, fs, f)
+    print(f"  {f / 1000:g} kHz amplitude {amp:.1f} codes, phase {ph:.1f} deg; "
+          f"strongest tone near it at {best[1] / 1000:.2f} kHz")
+    # settling: amplitude over successive blocks of 32 samples (5 periods at 25 kHz)
+    blk = int(round(fs / f * 5))
+    amps = [tone(x[i:i + blk], fs, f)[0] for i in range(0, n - blk + 1, blk)]
+    if len(amps) >= 3:
+        final = st.fmean(amps[len(amps) // 2:])
+        settled = next((i for i in range(len(amps)) if all(abs(a / final - 1) < 0.01 for a in amps[i:])),
+                       None)
+        t = '' if settled is None else f'{settled * blk / fs * 1e6:.0f} us'
+        print(f"  block amplitudes ({blk} samples each): first {amps[0]:.1f}, final {final:.1f}; "
+              f"within 1 % from {t or 'never'}")
+    rms = math.sqrt(st.fmean((v - mean) ** 2 for v in x))
+    print(f"  rms about the mean {rms:.1f} codes")
+
+
+def raw(args):
+    import serial
+    port = args.port or find_port()
+    ser = serial.Serial(port, 115200, timeout=0.5)
+    ser.reset_input_buffer()
+    ser.write(b'v\n')
+    buf, status, hdr_line, data = b'', '', None, None
+    cmd_sent = False
+    t_end = time.monotonic() + args.timeout
+    while data is None and time.monotonic() < t_end:
+        chunk = ser.read(ser.in_waiting or 1)
+        buf += chunk.replace(b'\r', b'\n')
+        while b'\n' in buf:
+            rawl, buf = buf.split(b'\n', 1)
+            line = rawl.decode('ascii', 'replace').strip()
+            if line.startswith('#OpenEIT') and not cmd_sent:
+                status = line
+                print(line)
+                if fw_tuple(line) < (2, 1, 0):
+                    sys.exit('raw capture needs firmware 2.1.0 or later (older firmware '
+                             'only takes 2-byte commands)')
+                cmd = f'r i={args.i} ch={args.ch} n={args.n} w={args.w}\n'
+                ser.write(cmd.encode())
+                cmd_sent = True
+                print(f'sent {cmd.strip()!r}; waiting for the current frame to finish ...')
+            elif line.startswith('#ERR'):
+                sys.exit(line)
+            elif line.startswith('#RAWDATA'):
+                if hdr_line is not None:
+                    data = [int(v) for v in line.split(None, 1)[1].split(',')]
+            elif line.startswith('#RAW'):
+                hdr_line = line
+    ser.close()
+    if data is None:
+        sys.exit('no raw capture received (timed out)')
+    hdr = dict(tok.split('=', 1) for tok in hdr_line.split()[1:] if '=' in tok)
+    if len(data) != int(hdr.get('n', len(data))):
+        print(f"warning: header says n={hdr.get('n')}, received {len(data)} samples")
+
+    out = os.path.join(args.out, 'raw')
+    os.makedirs(out, exist_ok=True)
+    stamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+    label = args.label or f'raw_i{args.i}_{args.ch}'
+    path = os.path.join(out, f'{label}_{stamp}.csv')
+    with open(path, 'w', newline='') as f:
+        w = csv.writer(f)
+        w.writerow([f'# {hdr_line}'])
+        w.writerow(['k', 'code'])
+        for k, v in enumerate(data):
+            w.writerow([k, v])
+    print(hdr_line)
+    print(f'saved {path}')
+    raw_summary(hdr, data)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     sub = ap.add_subparsers(dest='cmd', required=True)
@@ -293,8 +397,18 @@ def main():
     i.add_argument('--timeout', type=float, default=600, help='seconds per run')
     q = sub.add_parser('ratios', help='per-run value ratios against the first file')
     q.add_argument('files', nargs='+', help='labels or .csv paths; the first is the reference')
+    w = sub.add_parser('raw', help="raw ADC capture with the 'r' command (fw 2.1.0+)")
+    w.add_argument('--i', type=int, default=0, help='measurement index in the electrode table')
+    w.add_argument('--ch', choices=['v', 'i'], default='v', help='v: AN_A voltage, i: TIA current')
+    w.add_argument('--n', type=int, default=1024, help='samples at 160 kSPS, 1-2048')
+    w.add_argument('--w', type=int, default=0, help='us from electrode switch to first sample')
+    w.add_argument('--label', help='file name prefix (default raw_i<i>_<ch>)')
+    w.add_argument('--port', help='default: find the board automatically')
+    w.add_argument('--out', default=os.path.join(HERE, '..', 'bench'))
+    w.add_argument('--timeout', type=float, default=30, help='seconds')
     a = ap.parse_args()
-    {'record': record, 'compare': compare, 'interleave': interleave, 'ratios': ratios}[a.cmd](a)
+    {'record': record, 'compare': compare, 'interleave': interleave, 'ratios': ratios,
+     'raw': raw}[a.cmd](a)
 
 
 if __name__ == '__main__':

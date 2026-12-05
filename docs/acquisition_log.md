@@ -16,7 +16,7 @@
 | --- | --- | --- | --- | --- |
 | 0. Baseline | 2.0.0 | Timing recorded 5 Dec 2026 (FPC unplugged) | **7.78 s** (est. 7.6) | 40.5 ms per measurement |
 | 1. Remove the 13 ms dead wait; keep WAVEGEN on | 2.0.1 | **Done.** On the board. Interleaved saline check: values match 2.0.0 (+0.12 %, within the 0.6 % run-to-run change) | **5.36 s** (est. 5.1) | 1.45x faster, 27.9 ms per measurement. Noise unchanged |
-| 2. Line parser + `r` raw capture + dashboard Raw panel | 2.1.0 | Not started | | |
+| 2. Line parser + `r` raw capture + dashboard Raw panel | 2.1.0 | Firmware and `bench_frames.py raw` done and on the board; imaging unchanged (+0.09 %). Dashboard Raw panel not started | 5.35 s | AN_A shows a ~61 kHz tone besides 25 kHz (see log) |
 | 3. Check mux clipping on V3 (P1–P4 removed, saline, scope) | | Not started | | |
 | 4. Measure settling after a mux switch (raw capture) | | Not started | | |
 | 5. TIA once per drive pair | | Not started | est. 2.8 s | |
@@ -54,6 +54,21 @@ V3, and V4 as drawn, run the ADG732 muxes from a single 3.3 V supply (VDD = VCC_
 
 ## Log
 
+- **5 Dec 2026: first use of raw capture for timing (steps 4 and 6, measurement 5, saline).**
+  - Added `tools/raw_plot.py`. It turns raw CSVs into one HTML page with no dependencies: waveform, 25 kHz amplitude in 5-period blocks (settling), spectrum, and a table that simulates shorter DFT windows on the same data. Page: `bench/raw/raw_plot_i5.html`.
+  - Captures: `settle_i5_v`/`settle_i5_i` (w=0, right after the switch from measurement 191, so the drive pair changes too) and 6 × `win_i5_v` (w=1000 µs), all n=2048 (12.8 ms).
+  - **Settling after a drive-pair change:** the TIA (current) is within 1 % by 200 µs. AN_A (voltage) reads 6 % high in the first 0.8 ms block (503 vs 476 codes) and is within block noise (about 0.5 %) from 0.8 ms on. The DC level drifts slowly (−670 → −640 codes over 12 ms), which doesn't affect the 25 kHz DFT. Settling after a voltage-pair-only switch (inside a drive block) is not measured yet: a capture always follows the end of a frame.
+  - **Simulated DFT windows** (AN_A, spread of the 25 kHz amplitude across windows): 12.8 ms 0.33 %, 6.4 ms 0.51 %, 3.2 ms 0.71 %, 2.0 ms 0.92 %, 1.0 ms 1.28 %. TIA: 0.03–0.04 % at every length. The mean amplitude is the same at every length (475.4–475.7), so with whole-period windows the 61 kHz tone causes no bias. The spread grows as 1/√(window length), i.e. white noise: shorter windows trade noise for speed at a fixed rate, and averaging frames gets it back. The voltage side dominates the noise, so the current can be measured with a short window (or once per drive pair, step 5) at almost no cost.
+  - Caveat: I haven't checked whether the hardware DFT sees exactly these codes or a filtered version of them, so its absolute noise may differ. Confirm the chosen window with `interleave` and real frames.
+- **5 Dec 2026: step 2 firmware (fw 2.1.0): line parser and `r` raw capture.**
+  - **Commands are now lines**: a letter, optional arguments, `\n`. The UART RX ring is 64 bytes, and `cmd_poll()` assembles lines without blocking. `BufFlush` (which discarded received bytes) is replaced by `uart_tx_wait()`, so a command sent mid-frame runs when the frame ends. Lines over 31 characters are dropped. The 2-byte letter commands work as before. Tools must still check `fw >= 2.1.0` before sending longer commands, because older firmware hangs on them.
+  - **`r [i=<index>] [ch=v|i] [n=1..2048] [w=<us>]`** (modes c, d and e) sets the electrodes for measurement `i` and captures `n` raw ADC samples at 160 kSPS into RAM1, starting `w` µs after the switch. It prints `#RAW fw=.. mode=.. i=.. el=A+,A-,V+,V- ch=AN_A|TIA fs=160000 f=25000 n=.. w=.. gain=1.494` (or `rtia=` for TIA), then `#RAWDATA <codes − 0x8000>`. Errors print `#ERR raw ...`. The data FIFO is switched to ADC with DMA sizes (1024, 1024) and restored afterwards. The mux code is now `set_electrodes()`, shared with imaging.
+  - Stack: `raw_capture` 376 B (called from the main loop); `multiplex_adg732` 776 B. RAM1 4 KB used.
+  - `tools/bench_frames.py raw --i --ch --n --w` captures, saves `bench/raw/*.csv` and prints amplitude, phase, settling and clipping.
+  - Checks: the TIA capture is a pure 25.000 kHz tone (2292 codes, 98.4 % of the power), so fs = 160 kSPS and the excitation frequency are right. No samples are lost at the 1024-sample DMA hand-over (the phase is constant across it). Error, long-line and mode-switch commands all behave.
+  - Interleaved 2.0.1 vs 2.1.0 (`bench/fw2.*-ilv_20261205_1041*–1045*`): values +0.09 % (run-to-run change 0.69 %), frame time 5.35 s for both. The refactor changes nothing.
+  - **Finding: AN_A (voltage) carries a ~61 kHz tone (60.8–60.9 kHz, drifting) that the TIA does not.** i=0 (el 0,16,4,2): 228 codes at 61 kHz vs 25 codes at 25 kHz. i=5 (el 0,16,14,12): 199 vs 469 codes. It is not a 25 kHz harmonic (the 4th harmonic aliases to exactly 60.0 kHz). It is either an oscillation or pickup in the in-amp/AN_A path, or a higher frequency (99.2, 220.8, 259.2 kHz, ...) aliasing in. The 12.85 ms DFT rejects it by about 3500x (≈0.03 % of a 469-code signal), but leakage grows as the window shortens in step 6, so check this before choosing a window.
+  - Next: change `FREQ` (e.g. 20 and 30 kHz) and capture again. If the ~61 kHz tone stays put, it is independent of the excitation; if it moves, it is excitation-related. Then the dashboard Raw panel (OpenEIT repo).
 - **5 Dec 2026: step 1 validated with an interleaved run on the saline phantom.**
   - Added `interleave` and `ratios` to `tools/bench_frames.py`. Built `bench/hex/fw2.0.0.hex` (clean, CRC `0x71808A44`) and `bench/hex/fw2.0.1.hex` (CRC `0x058F0575`).
   - Ran `interleave fw2.0.0-ilv=... fw2.0.1-ilv=... --rounds 2 --frames 10`, order 2.0.0, 2.0.1, 2.0.1, 2.0.0. Recordings are `bench/fw2.0.*-ilv_20261205_1024*–1029*.csv`. Value ratios against run 1: 1.000, 1.005, 1.003, 1.006.

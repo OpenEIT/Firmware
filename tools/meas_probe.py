@@ -20,7 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import bench_frames as bf  # noqa: E402
 
-DEFAULT = 'm i=64 v=416 s=0 a=0 w=2 k=8 g=4 j=8 e=8 p=1'   # fw 2.5.1 defaults
+DEFAULT = 'm i=64 v=288 s=0 a=0 w=2 k=8 g=4 j=8 e=8 x=800 q=0 p=1'   # fw 2.6.1 defaults
 
 
 def run(ser, setting, n_frames, timeout=30):
@@ -75,7 +75,8 @@ def main():
         med = r[len(r) // 2]
         p10, p90 = r[len(r) // 10], r[(9 * len(r)) // 10]
         prof = profs[-1].replace('#PROF ', '') if profs else ''
-        ft = statistics.median(dts) if dts else float('nan')
+        # whole-run average: arrival gaps follow the USB driver's blocks, not frames
+        ft = (frames[-1][0] - frames[0][0]) / (len(frames) - 1) if dts else float('nan')
         print(f'{st:28s} frame {ft:.3f} s  ratio {med:.4f} ({p10:.4f}-{p90:.4f})  '
               f'zeros {zeros}  bad {bad}  | {prof}')
     bf.send_setting(ser, DEFAULT.replace('p=1', 'p=0'))

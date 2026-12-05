@@ -120,18 +120,30 @@ static uint32_t meas_g     = 4;     /* converted on TIA after its block, before 
 static uint32_t meas_j     = 8;     /* dropped after the TIA -> AN_A switch      */
 static uint32_t meas_e     = 8;     /* spare conversions after the AN_A block so */
                                     /* the DMA count is surely reached           */
-/* Defaults (fw 2.5.1): 0.64 s per 16-electrode frame, 0.15 % frame-to-frame */
-/* noise on the saline phantom. fw 2.3.0-2.4.0 used i=160 v=640 s=500 w=0;   */
-/* fw 2.4.1-2.5.0 used s=150 a=50.                                           */
+/* Defaults (fw 2.6.1): 0.49 s per 16-electrode frame, 0.145 % frame-to-     */
+/* frame noise on the saline phantom, with the drive at 800 mV (x below).    */
+/* fw 2.3.0-2.4.0 used i=160 v=640 s=500 w=0; fw 2.4.1-2.5.0 s=150 a=50;     */
+/* fw 2.5.1-2.6.0 v=416 at 599 mV (0.64 s, 0.16 %).                          */
 static uint32_t meas_ni    = 64;    /* TIA samples: 0.4 ms, 10 periods           */
-static uint32_t meas_nv    = 416;   /* AN_A samples: 2.6 ms, 65 periods          */
+static uint32_t meas_nv    = 288;   /* AN_A samples: 1.8 ms, 45 periods          */
 static uint32_t meas_s_us  = 0;     /* electrode switch to the ADC start, us     */
 static uint32_t meas_a_us  = 0;     /* extra AN_A settling after the switch, us  */
+/* Drive amplitude, mV peak, set with 'm x=' (fw 2.6.0). Written to the       */
+/* waveform generator at the start of each imaging frame. 800 mV is the DAC's */
+/* full scale (code 2047) with the attenuator off, as imaging runs. The drive */
+/* current scales with it.                                                    */
+#define MEAS_X_MAX_MV      800
+static uint32_t meas_x_mv  = MEAS_X_MAX_MV;   /* 800 mV from fw 2.6.1 (was VPEAK, 599) */
+static inline uint32_t meas_x_code(uint32_t mv) {
+    uint32_t c = (uint32_t)((float)mv / DAC_LSB_SIZE + 0.5f);
+    return (c > BITM_AFE_AFE_WG_AMPLITUDE_SINE_AMPLITUDE) ? BITM_AFE_AFE_WG_AMPLITUDE_SINE_AMPLITUDE : c;
+}
 
 /* Frame profile ('m p=1'): CPU cycles (16 MHz) per phase, summed over a frame */
 /* and printed after it as one '#PROF' line. Uses the DWT cycle counter.       */
 enum { PROF_MUX, PROF_SEQ, PROF_DFT_I, PROF_DFT_V, PROF_CALC, PROF_PRINT, PROF_N };
 static _Bool    meas_prof;
+static _Bool    meas_quiet;     /* 'm q=1': frames print no values, for timing tests (fw 2.6.0) */
 
 /* DFT window for imaging, 'm w=' (fw 2.4.0):                                  */
 /*   0  rectangular, folded DFT (fw 2.3.2)                                     */
@@ -192,8 +204,7 @@ fixed32_t               calculate_phase         (q15_t phase_rcal, q15_t phase_z
 void                    convert_dft_results     (int16_t *dft_results, q15_t *dft_results_q15, q31_t *dft_results_q31);
 void                    sprintf_fixed32         (char *out, fixed32_t in);
 void                    print_MagnitudePhase    (char *text, fixed32_t magnitude, fixed32_t phase);
-void                    test_print              (char *pBuffer);
-void                    print_status            (int16_t mode);
+void                    test_print              (char *pBuffer);void                    print_status            (int16_t mode);
 ADI_UART_RESULT_TYPE    uart_Init               (void);
 ADI_UART_RESULT_TYPE    uart_Init_Simple        (void);
 ADI_UART_RESULT_TYPE    uart_UnInit             (void);
@@ -997,6 +1008,9 @@ void multiplex_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq,uin
 
     memset(prof_cyc, 0, sizeof(prof_cyc));
     uint32_t frame_t0 = DWT->CYCCNT;
+    static uint32_t prev_t0;
+    uint32_t period = frame_t0 - prev_t0;       /* start to start, for #PROF */
+    prev_t0 = frame_t0;
     prof_t = frame_t0;
 
     /* Pipeline (fw 2.3.2): while measurement k+1 converts into one buffer,  */
@@ -1004,9 +1018,20 @@ void multiplex_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq,uin
     /* sequence runs in the SDK's non-blocking mode; meas_finish waits.      */
     uint16_t *const bufs[2] = { raw_buf, raw_buf2 };
     meas_window_build();                        /* only does work after 'm' changed i or v */
+    /* Drive amplitude, 'm x='. The generator takes a new amplitude only when */
+    /* it starts, so restart it, then let the drive settle for 2 ms.         */
+    if (pADI_AFE->AFE_WG_AMPLITUDE != meas_x_code(meas_x_mv)) {
+        pADI_AFE->AFE_CFG &= ~BITM_AFE_AFE_CFG_WAVEGEN_EN;
+        pADI_AFE->AFE_WG_AMPLITUDE = meas_x_code(meas_x_mv);
+        pADI_AFE->AFE_CFG |= BITM_AFE_AFE_CFG_WAVEGEN_EN;
+        uint32_t t0 = DWT->CYCCNT;
+        while (DWT->CYCCNT - t0 < 32000) { }
+    }
     adi_AFE_SetRunSequenceBlockingMode(hDevice, false);
 
-    PRINT("magnitudes: ");
+    if (!meas_quiet) {
+      PRINT("magnitudes: ");
+    }
     set_electrodes(electrode_entry(n_el, 0));   /* A+, A-, V+, V- onto the four ADG732 muxes */
     _Bool started = meas_run(bufs[0], &lay);
     prof_mark(PROF_MUX);
@@ -1048,11 +1073,15 @@ void multiplex_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq,uin
 
       fmt_value(tmp, result);                               /* "%8d.%04d," */
       prof_mark(PROF_CALC);
-      PRINT(tmp);
+      if (!meas_quiet) {
+        PRINT(tmp);
+      }
       prof_mark(PROF_PRINT);
     }
     adi_AFE_SetRunSequenceBlockingMode(hDevice, true);
-    PRINT("\r\n");
+    if (!meas_quiet) {
+      PRINT("\r\n");
+    }
     uart_tx_wait();
     prof_mark(PROF_PRINT);
 
@@ -1061,13 +1090,13 @@ void multiplex_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq,uin
       char line[160];
       /* seqwait: waiting for a measurement to finish (the AFE is the limit);  */
       /* the other phases overlap the next measurement's conversion          */
-      sprintf(line, "#PROF n=%lu mux=%lu seqwait=%lu dfti=%lu dftv=%lu calc=%lu print=%lu total=%lu us\r\n",
+      sprintf(line, "#PROF n=%lu mux=%lu seqwait=%lu dfti=%lu dftv=%lu calc=%lu print=%lu total=%lu period=%lu us\r\n",
               (unsigned long)numberofmeasures,
               (unsigned long)(prof_cyc[PROF_MUX]   / 16), (unsigned long)(prof_cyc[PROF_SEQ]   / 16),
               (unsigned long)(prof_cyc[PROF_DFT_I] / 16),
               (unsigned long)(prof_cyc[PROF_DFT_V] / 16), (unsigned long)(prof_cyc[PROF_CALC]  / 16),
               (unsigned long)(prof_cyc[PROF_PRINT] / 16),
-              (unsigned long)((DWT->CYCCNT - frame_t0) / 16));
+              (unsigned long)((DWT->CYCCNT - frame_t0) / 16), (unsigned long)(period / 16));
       print_long(line);
     }
 
@@ -2073,7 +2102,7 @@ static void fmt_value(char *out, fixed32_t v) {
           [k=<samples>] [g=<samples>] [j=<samples>] [e=<samples>]
 
     i   TIA (drive current) samples per measurement (default 64 = 0.4 ms)
-    v   AN_A (voltage pair) samples per measurement (default 416 = 2.6 ms)
+    v   AN_A (voltage pair) samples per measurement (default 288 = 1.8 ms)
         i and v: multiples of 32 (5 periods of 25 kHz); all samples of one
         measurement, k + i + g + a*0.16 + j + v, must fit the 2048-sample buffer
     s   microseconds from the electrode switch to the ADC start (default 0)
@@ -2088,17 +2117,21 @@ static void fmt_value(char *out, fixed32_t v) {
     j   samples dropped after the TIA -> AN_A switch (default 8)
     e   spare samples converted after the AN_A block (default 8, at least 4)
         k, g, j: at most 256; e: 4 to 256 (fw 2.5.0)
+    x   drive amplitude, mV peak, 50 to 800 (default 800 from fw 2.6.1; 599 before). The drive
+        current into the electrodes scales with it. Applies from the next frame.
+    q   1: frames print no values (only '#PROF' with p=1), for timing tests
 
     Prints the settings after any change, or on a bare 'm':
-        #MEAS i=64 v=416 s=0 a=0 w=2 p=0 k=8 g=4 j=8 e=8 fs=160000
+        #MEAS i=64 v=288 s=0 a=0 w=2 p=0 q=0 k=8 g=4 j=8 e=8 x=800 fs=160000
     Settings last until reset. Errors print one '#ERR m ...' line and change
     nothing. Neither line contains ':', so imaging parsers ignore them.
 *****************************************************************************/
 static void meas_config(const char *args) {
     uint32_t    ni = meas_ni, nv = meas_nv, s_us = meas_s_us, a_us = meas_a_us;
     _Bool       prof = meas_prof;
+    _Bool       quiet = meas_quiet;
     uint32_t    win  = meas_win;
-    uint32_t    k = meas_k, g = meas_g, j = meas_j, e = meas_e;
+    uint32_t    k = meas_k, g = meas_g, j = meas_j, e = meas_e, x = meas_x_mv;
     char        line[128];
     const char *p = args;
 
@@ -2113,13 +2146,18 @@ static void meas_config(const char *args) {
             p += 3;
             continue;
         }
+        if (p[0] == 'q' && p[1] == '=' && (p[2] == '0' || p[2] == '1')) {
+            quiet = (p[2] == '1');
+            p += 3;
+            continue;
+        }
         if (p[0] == 'p' && p[1] == '=' && (p[2] == '0' || p[2] == '1')) {
             prof = (p[2] == '1');
             p += 3;
             continue;
         }
         if ((p[0] == 'i' || p[0] == 'v' || p[0] == 's' || p[0] == 'a' || p[0] == 'k' ||
-             p[0] == 'g' || p[0] == 'j' || p[0] == 'e') && p[1] == '=') {
+             p[0] == 'g' || p[0] == 'j' || p[0] == 'e' || p[0] == 'x') && p[1] == '=') {
             unsigned long v = strtoul(p + 2, &end, 10);
             if (end == p + 2) { PRINT("#ERR m bad number\r\n"); return; }
             if      (p[0] == 'i') ni   = v;
@@ -2129,11 +2167,12 @@ static void meas_config(const char *args) {
             else if (p[0] == 'k') k    = v;
             else if (p[0] == 'g') g    = v;
             else if (p[0] == 'j') j    = v;
-            else                  e    = v;
+            else if (p[0] == 'e') e    = v;
+            else                  x    = v;
             p = end;
             continue;
         }
-        PRINT("#ERR m arguments are i=, v=, s=, a=, w=0|1|2, p=0|1, k=, g=, j=, e=\r\n");
+        PRINT("#ERR m arguments are i=, v=, s=, a=, w=0|1|2, p=0|1, q=0|1, k=, g=, j=, e=, x=\r\n");
         return;
     }
     if (ni < MEAS_PERIOD || ni > MEAS_N_MAX || (ni % MEAS_PERIOD) ||
@@ -2146,19 +2185,21 @@ static void meas_config(const char *args) {
         PRINT("#ERR m k, g, j must be at most 256 and e 4 to 256\r\n");
         return;
     }
+    if (x < 50 || x > MEAS_X_MAX_MV) { PRINT("#ERR m x must be 50 to 800 (mV peak)\r\n"); return; }
     if (meas_total(ni, nv, a_us, k, g, j) > RAW_MAX_SAMPLES) {
         PRINT("#ERR m k + i + g + a*0.16 + j + v must be at most 2048 samples\r\n");
         return;
     }
 
     meas_ni = ni;  meas_nv = nv;  meas_s_us = s_us;  meas_a_us = a_us;  meas_prof = prof;
+    meas_quiet = quiet;
     meas_win = win;
-    meas_k = k;  meas_g = g;  meas_j = j;  meas_e = e;
-    sprintf(line, "#MEAS i=%lu v=%lu s=%lu a=%lu w=%lu p=%d k=%lu g=%lu j=%lu e=%lu fs=%d\r\n",
+    meas_k = k;  meas_g = g;  meas_j = j;  meas_e = e;  meas_x_mv = x;
+    sprintf(line, "#MEAS i=%lu v=%lu s=%lu a=%lu w=%lu p=%d q=%d k=%lu g=%lu j=%lu e=%lu x=%lu fs=%d\r\n",
             (unsigned long)meas_ni, (unsigned long)meas_nv,
             (unsigned long)meas_s_us, (unsigned long)meas_a_us, (unsigned long)meas_win,
-            (int)meas_prof, (unsigned long)meas_k, (unsigned long)meas_g,
-            (unsigned long)meas_j, (unsigned long)meas_e, RAW_FS);
+            (int)meas_prof, (int)meas_quiet, (unsigned long)meas_k, (unsigned long)meas_g,
+            (unsigned long)meas_j, (unsigned long)meas_e, (unsigned long)meas_x_mv, RAW_FS);
     PRINT(line);
 }
 

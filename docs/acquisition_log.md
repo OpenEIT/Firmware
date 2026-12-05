@@ -1,6 +1,6 @@
 # Spectra firmware acquisition speed-up: running log
 
-**Goal:** faster imaging frames on the ADuCM350 Spectra with firmware changes alone. A 16-electrode frame took 7.78 s with fw 2.0.0; fw 2.5.1 takes 0.64 s with 0.16 % noise at its power-up defaults, past the target of about 0.7 s. Reconstruction in the dashboard takes milliseconds, so acquisition is the bottleneck.
+**Goal:** faster imaging frames on the ADuCM350 Spectra with firmware changes alone. A 16-electrode frame took 7.78 s with fw 2.0.0; fw 2.6.1 takes 0.49 s with 0.14 % noise at its power-up defaults, past the target of about 0.7 s. Reconstruction in the dashboard takes milliseconds, so acquisition is the bottleneck.
 **Plan and background:** the private Claude Doc "Spectra: faster EIT acquisition and raw signal capture" (Jean has the link), summarised below.
 **Bench tool:** `tools/bench_frames.py`. Run it from the repo root with the dashboard closed and the board in mode d.
 - `record --label <fw> --frames 20` writes `bench/<label>_<date>.csv`.
@@ -24,6 +24,7 @@
 | 7. Cut the per-measurement overhead | 2.3.2 | **Done.** On the board. One sequence per measurement, CRC precomputed, imaging drivers built without `ADI_DEBUG`, folded DFT, own number formatter, and a two-buffer pipeline (the CPU works on measurement k while k+1 converts). Interleaved saline check: values match 2.3.0 (−0.23 %, within the 0.27 % run-to-run change) | **1.19 s** default; **0.79 s** with `m v=320`; 0.72 s with `m i=96 v=320` | 1.53x faster than 2.3.0 at the same settings; 4.5x faster than 2.1.0. The AFE's waits and samples are now the whole frame time |
 | 7b. Noise without longer frames: Hann window + baseline removal, shorter TIA block, shorter settle | 2.4.0 | **Done.** Power-up defaults since 2.4.1 (i=64 v=416 s=150 w=2) | **0.73 s** | Noise 0.40 → 0.15 % at the same frame time, values unchanged. The noise is channel-independent (electronic), not saline motion |
 | 7c. Trim the dead time: settle wait, skips, guard, spare samples | 2.5.1 | **Done.** Power-up defaults s=0 a=0 k=8 g=4 j=8 e=8, all settable with `m` | **0.64 s** | 1.15x faster than 2.4.1; values +0.01 %, noise unchanged. Next limit: the CPU, ~0.56 s per frame with w=2 |
+| 7d. More signal per sample: drive amplitude | 2.6.1 | **Done.** `m x=` (50–800 mV). Power-up defaults since 2.6.1: x=800 v=288 | **0.49 s** | Noise 0.165 → 0.14 %, values unchanged. Drive current 34 % higher, not yet measured in amperes |
 | 8. In-amp gain (RG) from raw captures | hardware | Not started | | |
 
 Per-measurement overhead beyond the ADC samples and waits: about 1.9 ms in 2.3.0, about 0.2 ms in 2.3.2 (sequence start-up and mux pins; the DFT, calculation and printing overlap the next measurement). Frame time is now set by `m`: roughly 192 × (s + (k + i + g + a + j + v + e) × 6.25 µs + 0.15 ms), as long as the CPU keeps up (about 2.9 ms per measurement with w=2 at i=64 v=416). The noise trade-off is the open choice: AN_A 4 ms gives 0.26 % frame-to-frame noise, 2 ms gives 0.42 %.
@@ -49,6 +50,7 @@ Sequences are run with `adi_AFE_EnableSoftwareCRC(hDevice, true)`, so the header
 
 - [ ] **Known-load phantom PCB.** Plugs into the 32-way FPC like an electrode array and carries a fixed resistor network, for example a ring of 32 equal resistors plus a switchable "target" resistor. It gives repeatable values for before/after checks and known answers for the reconstruction. A candidate for the V4 order; it could share the breakout adapter's footprint. It would also settle the step 1 question of which firmware reads the true value.
 - [ ] Confirm the V3 mux clipping question (step 3) before ordering V4.
+- [ ] Measure the drive current in amperes (scope across a known resistor) at x=599 and x=800. 800 mV is the default since fw 2.6.1.
 
 ## Hardware note for V4 (not ordered yet as of 5 Dec 2026)
 
@@ -56,6 +58,38 @@ V3, and V4 as drawn, run the ADG732 muxes from a single 3.3 V supply (VDD = VCC_
 
 ## Log
 
+- **5 Dec 2026: fw 2.6.1, power-up defaults v=288 and drive 800 mV. 0.49 s per frame, 0.14 % noise.** Jean chose to make it the default before the drive current is measured in amperes (still on the to-do list).
+  - Bare `m` replies `#MEAS i=64 v=288 s=0 a=0 w=2 p=0 q=0 k=8 g=4 j=8 e=8 x=800 fs=160000`. The generator starts at 599 mV (`VPEAK`, set at mode init) and the first imaging frame restarts it at 800 mV. A raw capture after boot (`bench/raw/boot261_i5_20261205_153257.csv`) shows TIA 4079 codes at i=5, as at 800 mV (599 mV gave ~3035).
+  - 30 frames on saline straight after flashing: **0.491 s per frame, median channel noise 0.136 %** (`bench/fw2.6.1_20261205_153319.csv`; image `bench/hex/fw2.6.1.hex`). The values match 2.6.0's defaults (1.0000, see the A/B in the entry below).
+  - Against the start: 2.0.0 took 7.78 s per frame; 2.1.0 5.35 s at 0.10–0.13 % noise. 2.6.1 is 15.8x faster than 2.0.0 and 10.9x faster than 2.1.0.
+- **5 Dec 2026: correction, the serial output was never slow. The PC receives data in bursts, and the bench tools timed the bursts. x=800 with v=288: 0.488 s per frame at lower noise than the default.**
+  - Busy-waiting for room in the UART ring instead of the driver's sleep (temporary accessor in `sdk/src/uart.c`, reverted) changed nothing, and the `#PROF` print phase stayed at 13 ms: the ring never fills, so the core never waits to print. Over 10 s at v=288 the PC received 21 complete frames (0.48 s each), matching the board's `period=` of 0.489 s.
+  - Logging each `#PROF` arrival shows lines reaching the PC every ~0.69 s, with two arriving together every third time: the USB serial driver on Windows passes data on in blocks of a few KB (5.9 kB/s fills about 4 KB in 0.69 s). The tools took the **median gap between frames**, which follows those blocks once frames are shorter than about 0.64 s. That is what the earlier "1.4x" was, and why v=416 looked fine (its gaps lined up with frames). The earlier raw-dump rate (16.6 kB/s, above the line rate) came from the same burstiness.
+  - Fixed: `bench_frames.py` (and `meas_probe.py`, `frame_timing.py`) now report the frame time over the whole run, (last − first)/(frames − 1). Over 20 frames it still reads a few % low; `#PROF period=` (with p=1) is the board's own figure.
+  - So the previous two entries' conclusions on frame time are wrong: shorter windows do speed up. `m q=1` and `period=` stay as tools.
+  - **A/B on one image** (saline, A B B A, 2 × 20 frames, corrected tool): `x599` = defaults (x=599 v=416) against `x800v288` = `m x=800 v=288`: frame **0.639 → 0.488 s (1.31x)**, noise 0.165 / 0.164 % → **0.145 / 0.145 %**, values median ratio **1.0000** (10th–90th percentile 0.9992–1.0008). Files `x599_20261205_1511*`, `x800v288_20261205_1511*`.
+  - Not made the default: the drive current at 800 mV is 34 % higher and not yet measured in amperes.
+- **5 Dec 2026: the hidden frame time is the serial output. With values not printed, short windows run at full speed: v=288 0.484 s per frame.**
+  - New `m q=1` (fw 2.6.0): frames print no values, only `#PROF` with p=1. New `tools/frame_timing.py` times `#PROF` lines on the host and reads the board's `period=`.
+  - Host against board frame period (defaults otherwise):
+
+    | Setting | printing values | q=1 (no values) |
+    | --- | --- | --- |
+    | v=416 | 0.640 s / 0.642 s | 0.640 / 0.637 s |
+    | v=352 | **0.781** / 0.564 s | 0.563 / 0.560 s |
+    | v=288 | **0.687** / 0.489 s | **0.484** / 0.483 s |
+    | v=288 w=0 | | 0.484 / 0.482 s |
+
+  - So printing the 192 values (about 2.7 KB per frame) stalls the board once a frame is shorter than about 0.64 s, and the stall is invisible to the cycle counter: the core sleeps in the serial driver's wait. 2.7 KB in 0.64 s is about 4.2 kB/s, well under the 11.5 kB/s that 115200 baud carries, so the serial path delivers far less than the line rate. Not yet known why. The earlier 1 KB buffer and non-blocking driver tests changed nothing, which suggests the limit is in how the driver feeds the UART rather than the buffer size.
+  - The AFE and CPU already allow 0.48 s per frame at v=288 (0.36 s of samples). With x=800, v=288 gives about the noise of today's default (0.14 % against 0.16 %).
+- **5 Dec 2026: fw 2.6.0, drive amplitude settable with `m x=` (mV peak, 50–800, default 599). 800 mV: noise −20 %, values unchanged. A shorter voltage window does not yet turn that into speed: frames run ~1.4x slower than the board's own clock says at any v other than 416.**
+  - **Setting:** `m x=<mV>` writes the waveform generator amplitude at the start of the next frame. The generator only takes a new amplitude when it starts, so on a change the firmware stops and restarts it, then waits 2 ms. 800 mV is the DAC's full scale (code 2047) with the attenuator off, as imaging runs: the most firmware can add is 34 %. The drive current into the electrodes scales with it. Image `bench/hex/fw2.6.0.hex`.
+  - **Check, raw captures** (`bench/raw/drive_x{300,599,800}_i{5,50}_20261205_14291*/14293*.csv`; the 14281*/14283* set, before the restart was added, showed no change at all): TIA 25 kHz amplitude 1527 / 3035 / 4060 codes at 300 / 599 / 800 mV (×1.338 for an expected ×1.336); the V/I ratio stays within 0.4 %. Largest code at 800 mV: 5351 of 32768, so no ADC clipping.
+  - **Safety:** the drive current rises with x. It is not measured in amperes here (ADC volts per code and the V3 series parts not checked); a scope across a known resistor would settle it. A larger swing also makes the open V3 mux clipping question (step 3) more likely to matter; no value shift was seen at 800 mV on saline.
+  - **A/B on one image** (saline, A B B A, 2 × 15 frames, defaults otherwise): x=599 → x=800: values median ratio **1.0000** (10th–90th percentile 0.9990–1.0007); noise 0.175 / 0.152 % → **0.139 / 0.121 %** (×0.80; purely additive noise would give ×0.75). Files `x599_*`, `x800_*` (14:29–14:30).
+  - **x=800 with v=288** against x=599 v=416: noise 0.163 / 0.154 % → 0.142 / 0.143 %, values 0.9999, but frames **0.641 → 0.703 s**, slower. Files `x599_*`, `x800v288_*` (14:30–14:31).
+  - **Why shorter v is slower:** `#PROF` now also prints `period=`, the board's start-to-start frame time from its cycle counter. At v=416 it matches the host (0.642 s against 0.641 s). At any other v the host sees frames about 1.35–1.4x longer than the board counts: v=352 0.565 s on the board, 0.765 s on the host; v=288 (w=0) 0.484 s against 0.656 s; v=384 0.60 against 0.84 s. The same happens with w=0, where the CPU is mostly idle, and at x=599, so it is not the drive and not CPU load. The serial line is not it: a 1 KB transmit buffer and a non-blocking UART driver gave the same times (both reverted), and the line carries ≥ 11.5 kB/s against ~4 kB/s needed. The cycle counter stops only while the core sleeps or if the core clock changes, so something does one of these. Probably old: 2.3.2 already measured v=320 at 0.79 s where about 0.6 s was expected (status table, step 7).
+  - **So:** the stronger drive works and lowers noise, but trading it for a shorter window needs this timing problem found first. Defaults unchanged (x=599).
 - **5 Dec 2026: fw 2.5.0/2.5.1, dead time trimmed. 0.73 → 0.64 s per frame, values and noise unchanged; the trimmed set is the power-up default in 2.5.1.**
   - **2.5.0** makes the fixed dead samples settable with `m`: `k` dropped after the ADC starts (was 16), `g` TIA samples after the TIA block before the switch (8), `j` dropped after the TIA → AN_A switch (16), `e` spare conversions after the AN_A block (32). Layout `[k][TIA i][g][a][j][AN_A v]` then `e`. `#MEAS` now prints `k= g= j= e=` in place of `skip=`. The command line takes up to 79 characters (was 31, too short for a full `m` line). Image `bench/hex/fw2.5.0.hex`.
   - **New tools:** `tools/meas_probe.py` runs a few frames per `m` setting and reports frame time, `#PROF`, failures and the value ratio against the first setting. `tools/raw_repeat.py --setting "m ..."` sends a setting before its captures. `tools/raw_edges.py` slides the w=2 windows across raw captures taken with every skip at zero and reports the value change against a window placed well clear of the edges.

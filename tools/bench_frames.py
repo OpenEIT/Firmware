@@ -163,12 +163,15 @@ def load(path):
 
 def stats(rec):
     t, v = rec['t'], rec['v']
-    dts = [b - a for a, b in zip(t, t[1:])]
+    # Frame time over the whole run, not the median gap: the USB serial driver
+    # hands data to the PC in blocks of a few KB, so arrival gaps follow those
+    # blocks (e.g. 0.69 s) rather than the frames (0.49 s) once frames are short.
+    span = (t[-1] - t[0]) / (len(t) - 1) if len(t) > 1 else float('nan')
     cols = list(zip(*v))
     means = [st.fmean(c) for c in cols]
     sds = [st.stdev(c) if len(c) > 1 else 0.0 for c in cols]
     rel = [s / abs(m) for s, m in zip(sds, means) if m]
-    return {'frames': len(v), 'n': len(cols), 'frame_s': st.median(dts) if dts else float('nan'),
+    return {'frames': len(v), 'n': len(cols), 'frame_s': span,
             'means': means, 'sds': sds, 'rel_noise': st.median(rel) if rel else float('nan')}
 
 

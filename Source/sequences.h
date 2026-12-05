@@ -467,23 +467,23 @@ uint32_t seq_afe_fast_meas_4wire[] = {
     0x86007788,   /* DMUX_STATE = 8, PMUX_STATE = 8, NMUX_STATE = 7, TMUX_STATE = 7         */
     0xA0000002,   /* AFE_ADC_CFG: TIA, no bypass, offset and gain correction.               */
     0x00000640,   /* wait 100us */ 
-    //0x00027100,    /* wait 10ms */
-    0x80024EF0,   /* AFE_CFG: WAVEGEN_EN = 1                                                */
+    0x80024EF0,   /* AFE_CFG: WAVEGEN_EN = 1 (already on after the first measurement)        */
     0x00000C80,   /* Wait 200us                                                             */
     0x8002CFF0,   /* AFE_CFG: ADC_CONV_EN = 1, DFT_EN = 1                                   */
     0x00032340,   /* Wait 13ms ( -148us to stop at midscale)                                */
-    0x80020EF0,   /* AFE_CFG: ADC_CONV_EN = 0, DFT_EN = 0                                   */
+    0x80024EF0,   /* AFE_CFG: ADC_CONV_EN = 0, DFT_EN = 0, WAVEGEN stays on                 */
     
     /* AN_A */
     0xA0000208,   /* AFE_ADC_CFG: AN_A, Use GAIN and OFFSET AUX                             */
     0x00000640,   /* Wait 100us                                                             */
-    0x80024EF0,   /* AFE_CFG: WAVEGEN_EN = 1                                                */
-    0x00032340,   /* Wait 13ms                                                              */    
-    // 0x00000C80,   /* Wait 200us                                                             */
+    0x80024EF0,   /* AFE_CFG: WAVEGEN_EN = 1 (still on)                                     */
+    0x00000C80,   /* Wait 200us. fw 2.0.0 waited 13 ms here because WAVEGEN had just been   */
+                  /* restarted; it now stays on, so the excitation is already settled.      */
     0x8002CFF0,   /* AFE_CFG: ADC_CONV_EN = 1, DFT_EN = 1                                   */
     0x00032340,   /* Wait 13ms                                                              */
-    0x80020EF0,   /* AFE_CFG: WAVEGEN_EN, ADC_CONV_EN = 0, DFT_EN = 0                       */
-    0x86007788,   /* DMUX_STATE = 0, PMUX_STATE = 0, NMUX_STATE = 0, TMUX_STATE = 0         */
+    0x80024EF0,   /* AFE_CFG: ADC_CONV_EN = 0, DFT_EN = 0, WAVEGEN stays on for the next    */
+                  /* measurement (it is stopped when the mode changes: adi_AFE_UnInit)      */
+    0x86007788,   /* DMUX_STATE = 8, PMUX_STATE = 8, NMUX_STATE = 7, TMUX_STATE = 7         */
     0x82000002,   /* AFE_SEQ_CFG: SEQ_EN = 0                                                */
 };
 

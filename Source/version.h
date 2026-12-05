@@ -9,7 +9,7 @@
 #ifndef __VERSION_H__
 #define __VERSION_H__
 
-#define FW_VERSION  "2.4.1"
+#define FW_VERSION  "2.5.1"
 
 #if defined(__has_include)
 #  if __has_include("fw_git.h")

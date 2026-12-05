@@ -78,7 +78,7 @@ License Agreement.
 #define RX_BUFFER_SIZE     64
 #define TX_BUFFER_SIZE     100
 #define TX_CHUNK           90     /* adi_UART_BufTx refuses writes larger than TX_BUFFER_SIZE */
-#define CMD_LINE_MAX       32
+#define CMD_LINE_MAX       80
 
 /* Rx and Tx buffers */
 static uint8_t RxBuffer[RX_BUFFER_SIZE];
@@ -105,23 +105,28 @@ static uint16_t raw_buf2[RAW_MAX_SAMPLES] __attribute__((section(".volatile_ram"
 /* fw 2.3.2: one sequence per measurement. The ADC converts without a break   */
 /* and only its input (AFE_ADC_CFG) switches from TIA to AN_A, so the two     */
 /* blocks are sample ranges of one DMA buffer (see meas_run):                 */
-/*   [skip][TIA: ni][guard][a][skip][AN_A: nv]                                */
-#define MEAS_SKIP          16       /* samples dropped at the start of a block: */
-                                    /* the ADC filter settling after ADC_CONV  */
-                                    /* or an input switch                      */
-#define MEAS_GUARD         8        /* samples converted on TIA after its block */
-                                    /* and before the switch, so the block     */
-                                    /* stays clear of it even if the first      */
-                                    /* sample comes up to 8 samples late        */
+/*   [k][TIA: ni][g][a][j][AN_A: nv], then e spare samples                   */
 #define MEAS_PERIOD        32       /* samples per DFT table period: 5 cycles   */
                                     /* of 25 kHz at 160 kSPS                    */
-#define MEAS_N_MAX         (RAW_MAX_SAMPLES - MEAS_SKIP)
-/* Defaults (fw 2.4.1): 0.73 s per 16-electrode frame, 0.15 % frame-to-frame */
-/* noise on the saline phantom. fw 2.3.0-2.4.0 used i=160 v=640 s=500 w=0.    */
+#define MEAS_N_MAX         RAW_MAX_SAMPLES
+/* Dead samples around the blocks, set with 'm k= g= j= e=' (fw 2.5.0).      */
+/* Defaults from fw 2.5.1 (2.5.0: 16, 8, 16, 32). With w=2 the Hann taper     */
+/* makes the block edges almost weightless: on raw captures, windows moved    */
+/* right up to each edge changed values by at most 0.04 %. e below 4 fails:   */
+/* the DMA needs a few conversions past its count.                            */
+static uint32_t meas_k     = 8;     /* dropped after ADC_CONV starts (filter)    */
+static uint32_t meas_g     = 4;     /* converted on TIA after its block, before  */
+                                    /* the switch, which lands ~3 samples early  */
+static uint32_t meas_j     = 8;     /* dropped after the TIA -> AN_A switch      */
+static uint32_t meas_e     = 8;     /* spare conversions after the AN_A block so */
+                                    /* the DMA count is surely reached           */
+/* Defaults (fw 2.5.1): 0.64 s per 16-electrode frame, 0.15 % frame-to-frame */
+/* noise on the saline phantom. fw 2.3.0-2.4.0 used i=160 v=640 s=500 w=0;   */
+/* fw 2.4.1-2.5.0 used s=150 a=50.                                           */
 static uint32_t meas_ni    = 64;    /* TIA samples: 0.4 ms, 10 periods           */
 static uint32_t meas_nv    = 416;   /* AN_A samples: 2.6 ms, 65 periods          */
-static uint32_t meas_s_us  = 150;   /* electrode switch to the TIA block, us     */
-static uint32_t meas_a_us  = 50;    /* TIA block end to the AN_A block, us       */
+static uint32_t meas_s_us  = 0;     /* electrode switch to the ADC start, us     */
+static uint32_t meas_a_us  = 0;     /* extra AN_A settling after the switch, us  */
 
 /* Frame profile ('m p=1'): CPU cycles (16 MHz) per phase, summed over a frame */
 /* and printed after it as one '#PROF' line. Uses the DWT cycle counter.       */
@@ -1839,8 +1844,9 @@ static uint32_t meas_ga(uint32_t a_us) {
 }
 
 /* Samples one measurement converts into the DMA buffer */
-static uint32_t meas_total(uint32_t ni, uint32_t nv, uint32_t a_us) {
-    return MEAS_SKIP + ni + MEAS_GUARD + meas_ga(a_us) + MEAS_SKIP + nv;
+static uint32_t meas_total(uint32_t ni, uint32_t nv, uint32_t a_us,
+                           uint32_t k, uint32_t g, uint32_t j) {
+    return k + ni + g + meas_ga(a_us) + j + nv;
 }
 
 /* Sequencer CRC-8 (polynomial 0x07, start 0x01) over the commands, as the  */
@@ -1867,9 +1873,9 @@ static uint32_t seq_meas[] = {
     0x00000001,   /* * wait s: electrode switch to the ADC start                            */
     0x80024EF0,   /* AFE_CFG: WAVEGEN_EN = 1 (normally already on)                          */
     0x80024FF0,   /* AFE_CFG: ADC_CONV_EN = 1, DFT_EN = 0                                   */
-    0x00000000,   /* * wait (skip + ni + guard) samples on TIA                              */
+    0x00000000,   /* * wait (k + ni + g) samples on TIA                                     */
     0xA0000208,   /* AFE_ADC_CFG: AN_A; the ADC keeps converting                            */
-    0x00000000,   /* * wait (a + skip + nv + 32 spare) samples on AN_A                      */
+    0x00000000,   /* * wait (a + j + nv + e spare) samples on AN_A                          */
     0x80024EF0,   /* AFE_CFG: ADC_CONV_EN = 0, WAVEGEN stays on                             */
     0x86007788,   /* DMUX_STATE = 8, PMUX_STATE = 8, NMUX_STATE = 7, TMUX_STATE = 7         */
     0x82000002,   /* AFE_SEQ_CFG: SEQ_EN = 0                                                */
@@ -1879,19 +1885,19 @@ static uint32_t seq_meas[] = {
     Run one imaging measurement on the electrodes already set: TIA samples,
     then AN_A samples, in one sequence and one DMA buffer (raw_buf).
     lay gives where each block starts and the samples converted in all.
-    The 32 spare samples at the end only make sure the DMA count is reached;
+    The e spare samples at the end only make sure the DMA count is reached;
     the DMA ignores them.
 *****************************************************************************/
 static _Bool meas_run(uint16_t *buf, meas_layout_t *lay) {
     uint32_t ga = meas_ga(meas_a_us);
 
-    lay->i0    = MEAS_SKIP;
-    lay->v0    = MEAS_SKIP + meas_ni + MEAS_GUARD + ga + MEAS_SKIP;
+    lay->i0    = meas_k;
+    lay->v0    = meas_k + meas_ni + meas_g + ga + meas_j;
     lay->total = lay->v0 + meas_nv;
 
     uint32_t w3 = meas_s_us ? (meas_s_us * 16) : 1;
-    uint32_t w6 = (MEAS_SKIP + meas_ni + MEAS_GUARD) * RAW_CLKS_PER_SMP;
-    uint32_t w8 = (ga + MEAS_SKIP + meas_nv + 32) * RAW_CLKS_PER_SMP;
+    uint32_t w6 = (meas_k + meas_ni + meas_g) * RAW_CLKS_PER_SMP;
+    uint32_t w8 = (ga + meas_j + meas_nv + meas_e) * RAW_CLKS_PER_SMP;
     if ((seq_meas[0] & 0xFF) == 0 || w3 != seq_meas[3] || w6 != seq_meas[6] || w8 != seq_meas[8]) {
         /* the settings changed: patch the sequence and put its CRC in the  */
         /* header, so imaging frames can run with the software CRC off      */
@@ -2064,21 +2070,27 @@ static void fmt_value(char *out, fixed32_t v) {
     'm': imaging block lengths and waits (fw 2.3.0).
 
         m [i=<samples>] [v=<samples>] [s=<us>] [a=<us>] [w=0|1|2] [p=0|1]
+          [k=<samples>] [g=<samples>] [j=<samples>] [e=<samples>]
 
     i   TIA (drive current) samples per measurement (default 64 = 0.4 ms)
     v   AN_A (voltage pair) samples per measurement (default 416 = 2.6 ms)
         i and v: multiples of 32 (5 periods of 25 kHz); all samples of one
-        measurement, i + v + a*0.16 + 40, must fit the 2048-sample buffer
-    s   microseconds from the electrode switch to the ADC start (default 150)
+        measurement, k + i + g + a*0.16 + j + v, must fit the 2048-sample buffer
+    s   microseconds from the electrode switch to the ADC start (default 0)
     a   microseconds of extra AN_A settling after the input switch, on top
-        of the 16 dropped samples (default 50, at most 1000)
+        of the j dropped samples (default 0, at most 1000)
     w   DFT window: 0 rectangular, 1 Hann, 2 Hann after removing
         each block's straight-line baseline (fw 2.4.0; default from 2.4.1)
     p   1: after each frame, print '#PROF ...', the microseconds spent per
         phase (mux, sequences, DFTs, calculation, printing) and in total
+    k   samples dropped after the ADC starts (default 8)
+    g   TIA samples converted after the TIA block, before the switch (default 4)
+    j   samples dropped after the TIA -> AN_A switch (default 8)
+    e   spare samples converted after the AN_A block (default 8, at least 4)
+        k, g, j: at most 256; e: 4 to 256 (fw 2.5.0)
 
     Prints the settings after any change, or on a bare 'm':
-        #MEAS i=64 v=416 s=150 a=50 w=2 p=0 skip=16 fs=160000
+        #MEAS i=64 v=416 s=0 a=0 w=2 p=0 k=8 g=4 j=8 e=8 fs=160000
     Settings last until reset. Errors print one '#ERR m ...' line and change
     nothing. Neither line contains ':', so imaging parsers ignore them.
 *****************************************************************************/
@@ -2086,7 +2098,8 @@ static void meas_config(const char *args) {
     uint32_t    ni = meas_ni, nv = meas_nv, s_us = meas_s_us, a_us = meas_a_us;
     _Bool       prof = meas_prof;
     uint32_t    win  = meas_win;
-    char        line[96];
+    uint32_t    k = meas_k, g = meas_g, j = meas_j, e = meas_e;
+    char        line[128];
     const char *p = args;
 
     while (*p) {
@@ -2105,17 +2118,22 @@ static void meas_config(const char *args) {
             p += 3;
             continue;
         }
-        if ((p[0] == 'i' || p[0] == 'v' || p[0] == 's' || p[0] == 'a') && p[1] == '=') {
+        if ((p[0] == 'i' || p[0] == 'v' || p[0] == 's' || p[0] == 'a' || p[0] == 'k' ||
+             p[0] == 'g' || p[0] == 'j' || p[0] == 'e') && p[1] == '=') {
             unsigned long v = strtoul(p + 2, &end, 10);
             if (end == p + 2) { PRINT("#ERR m bad number\r\n"); return; }
             if      (p[0] == 'i') ni   = v;
             else if (p[0] == 'v') nv   = v;
             else if (p[0] == 's') s_us = v;
-            else                  a_us = v;
+            else if (p[0] == 'a') a_us = v;
+            else if (p[0] == 'k') k    = v;
+            else if (p[0] == 'g') g    = v;
+            else if (p[0] == 'j') j    = v;
+            else                  e    = v;
             p = end;
             continue;
         }
-        PRINT("#ERR m arguments are i=, v=, s=, a=, w=0|1|2, p=0|1\r\n");
+        PRINT("#ERR m arguments are i=, v=, s=, a=, w=0|1|2, p=0|1, k=, g=, j=, e=\r\n");
         return;
     }
     if (ni < MEAS_PERIOD || ni > MEAS_N_MAX || (ni % MEAS_PERIOD) ||
@@ -2124,17 +2142,23 @@ static void meas_config(const char *args) {
         return;
     }
     if (s_us > 100000 || a_us > 1000) { PRINT("#ERR m s must be at most 100000 and a at most 1000\r\n"); return; }
-    if (meas_total(ni, nv, a_us) > RAW_MAX_SAMPLES) {
-        PRINT("#ERR m i + v + a*0.16 + 40 must be at most 2048 samples\r\n");
+    if (k > 256 || g > 256 || j > 256 || e < 4 || e > 256) {
+        PRINT("#ERR m k, g, j must be at most 256 and e 4 to 256\r\n");
+        return;
+    }
+    if (meas_total(ni, nv, a_us, k, g, j) > RAW_MAX_SAMPLES) {
+        PRINT("#ERR m k + i + g + a*0.16 + j + v must be at most 2048 samples\r\n");
         return;
     }
 
     meas_ni = ni;  meas_nv = nv;  meas_s_us = s_us;  meas_a_us = a_us;  meas_prof = prof;
     meas_win = win;
-    sprintf(line, "#MEAS i=%lu v=%lu s=%lu a=%lu w=%lu p=%d skip=%d fs=%d\r\n",
+    meas_k = k;  meas_g = g;  meas_j = j;  meas_e = e;
+    sprintf(line, "#MEAS i=%lu v=%lu s=%lu a=%lu w=%lu p=%d k=%lu g=%lu j=%lu e=%lu fs=%d\r\n",
             (unsigned long)meas_ni, (unsigned long)meas_nv,
             (unsigned long)meas_s_us, (unsigned long)meas_a_us, (unsigned long)meas_win,
-            (int)meas_prof, MEAS_SKIP, RAW_FS);
+            (int)meas_prof, (unsigned long)meas_k, (unsigned long)meas_g,
+            (unsigned long)meas_j, (unsigned long)meas_e, RAW_FS);
     PRINT(line);
 }
 

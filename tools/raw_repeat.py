@@ -45,12 +45,17 @@ def main():
     ap.add_argument('--reps', type=int, default=20)
     ap.add_argument('--label', default='rep')
     ap.add_argument('--port')
+    ap.add_argument('--setting', help="an 'm ...' line sent first (fw 2.3.0+), e.g. 'm k=0 j=0'")
     ap.add_argument('--out', default=os.path.join(HERE, '..', 'bench', 'raw'))
     a = ap.parse_args()
 
     import serial
     from spectra_flash import find_port
     ser = serial.Serial(a.port or find_port(), 115200, timeout=0.5)
+    if a.setting:
+        sys.path.insert(0, HERE)
+        from bench_frames import send_setting
+        send_setting(ser, a.setting)
     os.makedirs(a.out, exist_ok=True)
     stamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
     for i in a.i:
@@ -63,7 +68,7 @@ def main():
             print(f'  i={i} capture {r + 1}/{a.reps}: {len(x)} samples', flush=True)
         with open(path, 'w', newline='') as f:
             w = csv.writer(f)
-            w.writerow([f'# {hdr0}'])
+            w.writerow([f'# {hdr0}'] + ([f'# {a.setting}'] if a.setting else []))
             w.writerows(rows)
         print(f'saved {path}')
     ser.close()

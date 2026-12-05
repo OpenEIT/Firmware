@@ -346,7 +346,12 @@ ADI_INT_HANDLER(UART_Int_Handler)
                 * is passed via adi_UART_Init() call. The below while(1) is expected to be changed
                 * depending on the application requirements.
                 */
-                while(1); /* internal driver buffer overflow */
+                /* OpenEIT: drop the byte instead of hanging. The original
+                 * while(1) froze the board whenever a third byte arrived
+                 * before the app read its 2-byte command buffer. Reading
+                 * COMRX clears the interrupt. */
+                (void)pUART_Regs->COMRX;
+                break;
             }
 
             /* adjust the write index if reaches the end */

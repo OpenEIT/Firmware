@@ -1,0 +1,7 @@
+r
+h
+loadfile build/spectra_bl.hex
+verifybin build/spectra_bl.bin 0x0
+r
+g
+qc

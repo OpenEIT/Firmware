@@ -8,6 +8,11 @@
 #   make flash      -> program with SEGGER J-Link (JLinkExe on PATH)
 #   make check      -> sanity-check the image against ADuCM350 boot rules
 #
+#   make BOOTLOADER=1          -> build_app/openeit.hex, linked at 0x4000 to run
+#                                 under the Spectra UART bootloader
+#   make BOOTLOADER=1 upload PORT=COM5   -> build and send it over serial
+#   (see ../bootloader/README.md)
+#
 # Run from this gcc/ directory.
 
 PROJECT  := openeit
@@ -19,11 +24,21 @@ JLINK    ?= JLinkExe
 PYTHON   ?= python3
 
 ROOT     := ..
+BOOTLOADER ?= 0
+PORT     ?=
+
+ifeq ($(BOOTLOADER),1)
+BUILD    := build_app
+LDSCRIPT := $(ROOT)/bootloader/app_0x4000.ld
+else
 BUILD    := build
+LDSCRIPT := ADuCM350.ld
+endif
 
 APP_SRC  := $(ROOT)/Source/Spectra.c \
             $(ROOT)/Source/PinMux.c \
-            $(ROOT)/Source/test_common.c
+            $(ROOT)/Source/test_common.c \
+            $(ROOT)/bootloader/bl_entry.c
 
 SDK_SRC  := $(addprefix $(ROOT)/sdk/src/, \
             startup.c system.c afe.c afe_lib.c dma.c gpio.c uart.c wdt.c)
@@ -36,11 +51,11 @@ SRC      := $(APP_SRC) $(SDK_SRC) $(DSP_SRC) $(SYS_SRC)
 OBJ      := $(addprefix $(BUILD)/,$(notdir $(SRC:.c=.o)))
 vpath %.c $(sort $(dir $(SRC)))
 
-INC      := -I$(BUILD) -I$(ROOT)/Source -I$(ROOT)/sdk/inc -I$(ROOT)/sdk/inc/config \
+INC      := -I$(BUILD) -I$(ROOT)/Source -I$(ROOT)/bootloader -I$(ROOT)/sdk/inc -I$(ROOT)/sdk/inc/config \
             -Icmsis/Core/Include -Icmsis/DSP/Include -Icmsis/DSP/PrivateInclude
 
 # Same defines as the IAR Debug configuration.
-DEFS     := -DADI_SYSTEM_CLOCK_TRANSITION -DADI_DEBUG -DARM_MATH_CM3
+DEFS     := -DADI_SYSTEM_CLOCK_TRANSITION -DADI_DEBUG -DARM_MATH_CM3 -DSPECTRA_BL_SUPPORT
 
 CPU      := -mcpu=cortex-m3 -mthumb -mfloat-abi=soft
 OPT      ?= -Os -g3
@@ -50,7 +65,7 @@ CFLAGS   := $(CPU) $(OPT) $(DEFS) $(INC) -std=gnu99 \
             -Wno-unused-function -Wno-missing-braces -Wno-pointer-sign \
             -MMD -MP
 
-LDFLAGS  := $(CPU) -T ADuCM350.ld -nostartfiles \
+LDFLAGS  := $(CPU) -T $(LDSCRIPT) -nostartfiles \
             --specs=nano.specs \
             -Wl,--gc-sections -Wl,-Map=$(BUILD)/$(PROJECT).map \
             -Wl,--print-memory-usage -Wl,--no-warn-rwx-segments
@@ -77,7 +92,7 @@ $(BUILD)/Spectra.o: $(BUILD)/fw_git.h
 $(BUILD)/%.o: %.c | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/$(PROJECT).elf: $(OBJ) ADuCM350.ld
+$(BUILD)/$(PROJECT).elf: $(OBJ) $(LDSCRIPT)
 	$(CC) $(LDFLAGS) $(OBJ) $(LDLIBS) -o $@
 
 $(BUILD)/$(PROJECT).hex: $(BUILD)/$(PROJECT).elf
@@ -87,16 +102,30 @@ $(BUILD)/$(PROJECT).hex: $(BUILD)/$(PROJECT).elf
 $(BUILD)/$(PROJECT).bin: $(BUILD)/$(PROJECT).elf
 	$(OBJCOPY) -O binary --gap-fill 0xFF $< $@
 
+ifeq ($(BOOTLOADER),1)
+check: $(BUILD)/$(PROJECT).hex
+	$(PYTHON) $(ROOT)/bootloader/spectra_flash.py check $<
+
+flash:
+	@echo "BOOTLOADER=1 images go over serial: make BOOTLOADER=1 upload PORT=COMx" && false
+
+upload: $(BUILD)/$(PROJECT).hex
+	$(PYTHON) $(ROOT)/bootloader/spectra_flash.py flash $(PORT) $<
+else
 check: $(BUILD)/$(PROJECT).hex
 	$(PYTHON) check_image.py $<
 
 flash: $(BUILD)/$(PROJECT).hex
 	"$(JLINK)" -device ADuCM350 -if SWD -speed 4000 -autoconnect 1 -CommandFile flash.jlink
 
+upload:
+	@echo "upload needs an app built for the bootloader: make BOOTLOADER=1 upload PORT=COMx" && false
+endif
+
 clean:
-	rm -rf $(BUILD)
+	rm -rf build build_app
 
 -include $(OBJ:.o=.d)
 
-.PHONY: all clean flash check FORCE
+.PHONY: all clean flash check upload FORCE
 FORCE:

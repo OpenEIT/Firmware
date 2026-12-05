@@ -52,6 +52,9 @@ License Agreement.
 #include "gpio.h"
 #include "modes.h"
 #include "version.h"
+#ifdef SPECTRA_BL_SUPPORT     /* set by gcc/Makefile; IAR builds leave it out */
+#include "bl_entry.h"         /* 'u': hand over to the Spectra UART bootloader */
+#endif
 
 #include <ADuCM350_device.h>
 
@@ -257,6 +260,20 @@ int main(void)
       adi_UART_BufFlush(hUartDevice);
       RxBuffer[0] = 0;  /* BufFlush resets the driver's indices but not the bytes, */
       RxBuffer[1] = 0;  /* so clear them or this command re-runs every loop.       */
+    }
+    else if (RxBuffer[0] == 'u'  && RxBuffer[1] == '\n' )  // Firmware update: enter the UART bootloader
+    {
+#ifdef SPECTRA_BL_SUPPORT
+      if (bl_present())
+      {
+        PRINT("#BOOTLOADER\r\n");
+        bl_enter();   /* does not return; the bootloader resets into the app when done */
+      }
+#endif
+      PRINT("#ERR no bootloader (app not built with BOOTLOADER=1)\r\n");
+      adi_UART_BufFlush(hUartDevice);
+      RxBuffer[0] = 0;
+      RxBuffer[1] = 0;
     }
     else if (RxBuffer[0] == 'v'  && RxBuffer[1] == '\n' )  // Report firmware version / status
     {

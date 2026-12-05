@@ -142,6 +142,18 @@ If `make flash` fails on Windows with "The system cannot find the file specified
 
 ---
 
+## Updating over USB instead (bootloader)
+
+Once a board has the Spectra bootloader (one J-Link install, see [../bootloader/README.md](../bootloader/README.md)), you can update it over the USB serial cable:
+
+```bash
+make BOOTLOADER=1 upload PORT=COM5      # Windows; add PYTHON=python if python3 isn't found
+```
+
+`make BOOTLOADER=1` links the app at 0x4000 and builds into `build_app/`. A plain `make flash` puts a standalone image at 0x0 and removes the bootloader.
+
+---
+
 ## Troubleshooting
 
 | What you see | What to do |

@@ -1,1 +1,4 @@
 /gcc/build/
+/gcc/build_app/
+/bootloader/build/
+__pycache__/

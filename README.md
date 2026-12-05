@@ -9,6 +9,8 @@ The firmware builds with free, open tools: `arm-none-eabi-gcc` and `make`. You d
 > **To build and flash the firmware, follow the step-by-step guide in [gcc/README.md](gcc/README.md)** (Windows, macOS and Linux).
 >
 > In short: `cd gcc`, then `make`, then `make check`, then `make flash`.
+>
+> **To update over the USB serial port instead of a J-Link** (Spectra V3 and V4), see [bootloader/README.md](bootloader/README.md).
 
 ---
 
@@ -38,6 +40,7 @@ After a reset, the board prints `OpenEIT` and starts in **16-electrode imaging**
 | `f` | Bipolar imaging (16 electrodes) | Two-wire measurements |
 | `g` | Bipolar time series | Two-wire time series |
 | `v` | *Status query* | Prints the status line (below) without changing mode |
+| `u` | *Firmware update* | Replies `#BOOTLOADER` and hands over to the serial bootloader. See [bootloader/README.md](bootloader/README.md) |
 
 ### Status line
 
@@ -150,6 +153,7 @@ The Analog Devices ADuCM350 documentation and application notes are in `download
 | `Source/` | The application: `Spectra.c`, the measurement modes (`modes.h`), electrode sequences (`lookup.h`) and AFE sequences (`sequences.h`) |
 | `sdk/` | The Analog Devices ADuCM350 SDK: drivers, headers and examples |
 | `gcc/` | The build: Makefile, linker script, CMSIS subset, and the flash and check scripts. **Start here to build.** |
+| `bootloader/` | Serial bootloader and `spectra_flash.py`: firmware updates over USB, no J-Link |
 | `Setup/ADuCM350BBCZ.icf` | The original IAR linker config, kept as a reference for the memory layout |
 | `downloads/` | ADI datasheet, hardware reference, application notes and eval-kit software |
 | `images/` | Images used in this README |

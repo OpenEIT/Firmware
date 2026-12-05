@@ -67,10 +67,32 @@ def find_port():
     return fp()
 
 
-def capture(port, label, n_frames, out, timeout):
-    """Record n_frames complete frames into <out>/<label>_<date>.csv; returns the path."""
+def send_setting(ser, cmd, timeout=30):
+    """Send an 'm ...' line (fw 2.3.0+) and wait for its #MEAS reply, which
+    arrives after the frame in progress. Exits on '#ERR' or no reply."""
+    ser.reset_input_buffer()
+    ser.write(cmd.encode('ascii') + b'\n')
+    buf, t_end = b'', time.monotonic() + timeout
+    while time.monotonic() < t_end:
+        buf += ser.read(ser.in_waiting or 1)
+        for raw in buf.replace(b'\r', b'\n').split(b'\n')[:-1]:     # complete lines only
+            line = raw.decode('ascii', 'replace').strip()
+            if line.startswith('#MEAS'):
+                print(line)
+                return line
+            if line.startswith('#ERR'):
+                sys.exit(f'{cmd!r}: {line}')
+        buf = buf[-200:]
+    sys.exit(f'{cmd!r}: no #MEAS reply (needs fw 2.3.0 or later)')
+
+
+def capture(port, label, n_frames, out, timeout, setting=None):
+    """Record n_frames complete frames into <out>/<label>_<date>.csv; returns the path.
+    setting: an optional 'm ...' line sent first (fw 2.3.0+)."""
     import serial
     ser = serial.Serial(port, 115200, timeout=0.5)
+    if setting:
+        setting = send_setting(ser, setting)
     ser.reset_input_buffer()
     ser.write(b'v\n')                       # exactly two bytes (see bootloader/README.md)
 
@@ -105,7 +127,8 @@ def capture(port, label, n_frames, out, timeout):
     path = os.path.join(out, f'{label}_{stamp}.csv')
     with open(path, 'w', newline='') as f:
         w = csv.writer(f)
-        w.writerow([f'# {status}', f'label={label}', f'port={port}'])
+        w.writerow([f'# {status}', f'label={label}', f'port={port}'] +
+                   ([f'# {setting}'] if setting else []))
         w.writerow(['t_s'] + [f'v{i}' for i in range(n)])
         t0 = frames[0][0]
         for t, vals in frames:
@@ -212,9 +235,12 @@ def interleave(args):
         if '=' not in spec:
             sys.exit(f'{spec!r}: give label=path.hex, e.g. fw2.0.0=bench/hex/fw2.0.0.hex')
         label, hexpath = spec.split('=', 1)
-        if not os.path.isfile(hexpath):
+        if hexpath.split(' ')[0] != 'm' and not os.path.isfile(hexpath):
             sys.exit(f'no such image: {hexpath}')
         images[key] = (label, hexpath)
+    settings = [k for k in 'ab' if images[k][1].split(' ')[0] == 'm']
+    if len(settings) == 1:
+        sys.exit("give two images, or two 'm ...' settings for the image on the board")
     if images['a'][0] == images['b'][0]:
         sys.exit('give the two images different labels (a control run can use a=x.hex b=x.hex)')
     port = args.port or find_port()
@@ -228,6 +254,10 @@ def interleave(args):
     for i, key in enumerate(order, 1):
         label, hexpath = images[key]
         print(f'\n=== run {i}/{len(order)}: {label} ===')
+        if settings:                            # same image: switch settings, no flashing
+            runs.append((key, capture(port, label, args.frames, args.out, args.timeout,
+                                      setting=hexpath)))
+            continue
         res = subprocess.run([sys.executable, flasher, 'flash', port, hexpath],
                              capture_output=True, text=True)
         if res.returncode:
@@ -387,8 +417,10 @@ def main():
     c.add_argument('base', help='label (e.g. fw2.0.0) or .csv path')
     c.add_argument('new', help='label (e.g. fw2.0.1) or .csv path')
     i = sub.add_parser('interleave', help='flash two images in A B B A order and record each')
-    i.add_argument('a', help='label=path.hex, the reference (e.g. fw2.0.0=bench/hex/fw2.0.0.hex)')
-    i.add_argument('b', help='label=path.hex, the candidate')
+    i.add_argument('a', help='label=path.hex, the reference (e.g. fw2.0.0=bench/hex/fw2.0.0.hex); '
+                   'or label="m ..." to compare two m settings on the image already on the board '
+                   '(fw 2.3.0+, e.g. s500="m s=500")')
+    i.add_argument('b', help='label=path.hex or label="m ...", the candidate')
     i.add_argument('--rounds', type=int, default=2, help='pairs of runs (default 2: A B B A)')
     i.add_argument('--frames', type=int, default=10, help='frames per run (default 10)')
     i.add_argument('--settle', type=float, default=2.0, help='seconds after flashing (default 2)')
@@ -399,7 +431,9 @@ def main():
     q.add_argument('files', nargs='+', help='labels or .csv paths; the first is the reference')
     w = sub.add_parser('raw', help="raw ADC capture with the 'r' command (fw 2.1.0+)")
     w.add_argument('--i', type=int, default=0, help='measurement index in the electrode table')
-    w.add_argument('--ch', choices=['v', 'i'], default='v', help='v: AN_A voltage, i: TIA current')
+    w.add_argument('--ch', choices=['v', 'i', 'b'], default='v',
+                   help='v: AN_A voltage, i: TIA current, b: one whole imaging measurement '
+                        '(TIA then AN_A, fw 2.3.2+; --n and --w are ignored)')
     w.add_argument('--n', type=int, default=1024, help='samples at 160 kSPS, 1-2048')
     w.add_argument('--w', type=int, default=0, help='us from electrode switch to first sample')
     w.add_argument('--label', help='file name prefix (default raw_i<i>_<ch>)')

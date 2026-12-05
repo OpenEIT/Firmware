@@ -41,6 +41,7 @@ License Agreement.
 #include <stdio.h>   // for scanf
 #include <string.h>  // for strncmp
 #include <stdlib.h>  // for strtoul
+#include <math.h>    // for sqrtf
 #include <stdint.h>
 
 #include "arm_math.h"
@@ -93,6 +94,75 @@ static _Bool    cmd_overflow;
 #define RAW_FS             160000   /* ADC conversion rate, samples/s           */
 #define RAW_CLKS_PER_SMP   (16000000 / RAW_FS)
 static uint16_t raw_buf[RAW_MAX_SAMPLES] __attribute__((section(".volatile_ram"), aligned(4)));
+/* Imaging (fw 2.3.2): the next measurement converts into one buffer while */
+/* the CPU reduces the last one from the other                             */
+static uint16_t raw_buf2[RAW_MAX_SAMPLES] __attribute__((section(".volatile_ram"), aligned(4)));
+
+/* Imaging measurement (fw 2.3.0+): per electrode setting, raw ADC samples of */
+/* the drive current (TIA) then the voltage pair (AN_A), each reduced to its  */
+/* 25 kHz amplitude by a single-bin DFT on the CPU. The hardware DFT is no    */
+/* longer used for imaging. Block lengths and waits are set with 'm'.         */
+/* fw 2.3.2: one sequence per measurement. The ADC converts without a break   */
+/* and only its input (AFE_ADC_CFG) switches from TIA to AN_A, so the two     */
+/* blocks are sample ranges of one DMA buffer (see meas_run):                 */
+/*   [skip][TIA: ni][guard][a][skip][AN_A: nv]                                */
+#define MEAS_SKIP          16       /* samples dropped at the start of a block: */
+                                    /* the ADC filter settling after ADC_CONV  */
+                                    /* or an input switch                      */
+#define MEAS_GUARD         8        /* samples converted on TIA after its block */
+                                    /* and before the switch, so the block     */
+                                    /* stays clear of it even if the first      */
+                                    /* sample comes up to 8 samples late        */
+#define MEAS_PERIOD        32       /* samples per DFT table period: 5 cycles   */
+                                    /* of 25 kHz at 160 kSPS                    */
+#define MEAS_N_MAX         (RAW_MAX_SAMPLES - MEAS_SKIP)
+/* Defaults (fw 2.4.1): 0.73 s per 16-electrode frame, 0.15 % frame-to-frame */
+/* noise on the saline phantom. fw 2.3.0-2.4.0 used i=160 v=640 s=500 w=0.    */
+static uint32_t meas_ni    = 64;    /* TIA samples: 0.4 ms, 10 periods           */
+static uint32_t meas_nv    = 416;   /* AN_A samples: 2.6 ms, 65 periods          */
+static uint32_t meas_s_us  = 150;   /* electrode switch to the TIA block, us     */
+static uint32_t meas_a_us  = 50;    /* TIA block end to the AN_A block, us       */
+
+/* Frame profile ('m p=1'): CPU cycles (16 MHz) per phase, summed over a frame */
+/* and printed after it as one '#PROF' line. Uses the DWT cycle counter.       */
+enum { PROF_MUX, PROF_SEQ, PROF_DFT_I, PROF_DFT_V, PROF_CALC, PROF_PRINT, PROF_N };
+static _Bool    meas_prof;
+
+/* DFT window for imaging, 'm w=' (fw 2.4.0):                                  */
+/*   0  rectangular, folded DFT (fw 2.3.2)                                     */
+/*   1  periodic Hann: suppresses the ~61 kHz tone on AN_A (see the log)       */
+/*   2  Hann after removing each block's straight-line baseline (the TIA DC    */
+/*      offset decays for about 3 ms after a switch)                           */
+static uint32_t meas_win   = 2;
+/* Hann tables, Q15: the TIA window at [0, ni), the AN_A window at [ni, ni+nv) */
+static int16_t  meas_wtab[RAW_MAX_SAMPLES] __attribute__((section(".volatile_ram"), aligned(4)));
+static uint32_t meas_wtab_ni, meas_wtab_nv;           /* lengths the table holds */
+/* Per window: sum of w, and sums of w*cos, w*sin, k*w*cos, k*w*sin (w as a   */
+/* fraction, cos/sin as the Q15 tables) for the baseline correction           */
+typedef struct { double wsum, k0c, k0s, k1c, k1s; } meas_wconst_t;
+static meas_wconst_t meas_wc_i, meas_wc_v;
+static uint32_t prof_cyc[PROF_N];
+static uint32_t prof_t;
+static inline void prof_mark(uint32_t phase) {
+    uint32_t t = DWT->CYCCNT;
+    prof_cyc[phase] += t - prof_t;
+    prof_t = t;
+}
+
+#if (FREQ != 25000) || (RAW_FS != 160000)
+#error "meas_cos/meas_sin assume 25 kHz excitation sampled at 160 kSPS"
+#endif
+/* cos and -sin of 2*pi*5*k/32, Q15 */
+static const int16_t meas_cos[MEAS_PERIOD] = {
+     32767,  18204, -12539, -32137, -23170,   6393,  30273,  27245,
+         0, -27245, -30273,  -6393,  23170,  32137,  12539, -18204,
+    -32767, -18204,  12539,  32137,  23170,  -6393, -30273, -27245,
+         0,  27245,  30273,   6393, -23170, -32137, -12539,  18204 };
+static const int16_t meas_sin[MEAS_PERIOD] = {
+         0, -27245, -30273,  -6393,  23170,  32137,  12539, -18204,
+    -32767, -18204,  12539,  32137,  23170,  -6393, -30273, -27245,
+         0,  27245,  30273,   6393, -23170, -32137, -12539,  18204,
+     32767,  18204, -12539, -32137, -23170,   6393,  30273,  27245 };
 
 /* UART Handle */
 ADI_UART_HANDLE      hUartDevice;
@@ -141,6 +211,16 @@ static void             set_electrodes          (const int16_t *e);
 static const int16_t   *electrode_entry         (uint32_t n_el, uint32_t index);
 static uint32_t         measures_for            (uint32_t n_el);
 static void             raw_capture             (int16_t mode, const char *args);
+static void             meas_config             (const char *args);
+typedef struct { uint32_t i0, v0, total; } meas_layout_t;
+static _Bool            meas_run                (uint16_t *buf, meas_layout_t *lay);
+static _Bool            meas_finish             (void);
+static float            meas_power              (const uint16_t *x, uint32_t n);
+static float            meas_power_win          (const uint16_t *x, uint32_t n, const int16_t *w,
+                                                 const meas_wconst_t *c, _Bool detrend);
+static void             meas_window_build       (void);
+static void             fmt_value               (char *out, fixed32_t v);
+static void             print_long              (const char *s);
 
 int main(void)
 {
@@ -182,6 +262,11 @@ int main(void)
   }
 
   //PRINT("OpenEIT\n");
+  /* DWT cycle counter, for the 'm p=1' frame profile */
+  CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+  DWT->CYCCNT = 0;
+  DWT->CTRL  |= DWT_CTRL_CYCCNTENA_Msk;
+
   print_status(4);   /* boots into mode 4 (d): 16-electrode imaging */
   bStopFlag = true;
   mode   = 4;
@@ -285,6 +370,10 @@ int main(void)
       else if (c == 'r' && (solo || cmd_line[1] == ' '))  // Raw ADC capture
       {
         raw_capture(mode, &cmd_line[1]);
+      }
+      else if (c == 'm' && (solo || cmd_line[1] == ' '))  // Imaging block lengths and waits
+      {
+        meas_config(&cmd_line[1]);
       }
       /* Anything else (including a repeat of the current mode's letter) is ignored, */
       /* as before.                                                                  */
@@ -883,99 +972,103 @@ void time_series(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq) {
 
 *****************************************************************************/
 void multiplex_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq,uint32_t n_el) {
+    /* fw 2.3.0+: seq (the hardware-DFT sequence) is no longer used here. Each */
+    /* measurement is one raw ADC sequence, TIA then AN_A, see meas_run().    */
+    (void)seq;
+    const uint32_t      numberofmeasures = measures_for(n_el);
+    /* Calibrated with RTIA and the gain of the instrumentation amplifier, as before */
+    const float         rtiaAndGain = (float)(uint32_t)((RTIA * 1.5) / INST_AMP_GAIN);
+    char                tmp[24];
+    meas_layout_t       lay = { 0, 0, 0 };
 
-   // int 32 of the sequence, no of measures based on the sequence entered.
-   // i.e. n_el if 8, 16, 32, we can pick which sequence.
-   //   32, 192, 896
-    uint32_t            numberofmeasures;
-    if (n_el == 8) {
-      numberofmeasures = 32;
-    }
-    else if (n_el == 16) {
-      numberofmeasures = 192;
-    }
-    else if (n_el == 32) {
-      numberofmeasures = 896;
-    }
-    else {
-      numberofmeasures = 928;
-      PRINT("number of measures is 0\n");
-    }
+    /* Data FIFO to raw ADC codes, and two DMA cycles of up to 1024 samples */
+    uint32_t src = (pADI_AFE->AFE_FIFO_CFG & BITM_AFE_AFE_FIFO_CFG_DATA_FIFO_SOURCE_SEL)
+                   >> BITP_AFE_AFE_FIFO_CFG_DATA_FIFO_SOURCE_SEL;
+    adi_AFE_SetDataFifoSource(hDevice, ADI_AFE_DATA_FIFO_SOURCE_ADC);
+    adi_AFE_SetDmaRxBufferMaxSize(hDevice, 1024, 1024);
+    /* seq_meas carries its own CRC: skip the software CRC (about 220 us per */
+    /* sequence, computed bit by bit in afe.c) for this frame                */
+    adi_AFE_EnableSoftwareCRC(hDevice, false);
 
-    uint32_t            rtiaAndGain;
-    /* Calculate final magnitude value, calibrated with RTIA the gain of the instrumenation amplifier */
-    rtiaAndGain = (uint32_t)((RTIA * 1.5) / INST_AMP_GAIN);
+    memset(prof_cyc, 0, sizeof(prof_cyc));
+    uint32_t frame_t0 = DWT->CYCCNT;
+    prof_t = frame_t0;
 
-    char                msg[MSG_MAXLEN_M3] = {0};
-    //sprintf(msg, "GAIN: %u Magnitudes:", rtiaAndGain);     // Now gain is 33132?
-    sprintf(msg,"magnitudes: ");
-    PRINT(msg);
-    //
-    // NUMBEROFMEASURES is determined by which electrode configuration: 8,16 or 32.
-    for (uint32_t econf = 0;econf<numberofmeasures;econf++) {
+    /* Pipeline (fw 2.3.2): while measurement k+1 converts into one buffer,  */
+    /* the CPU reduces measurement k from the other and prints it. The       */
+    /* sequence runs in the SDK's non-blocking mode; meas_finish waits.      */
+    uint16_t *const bufs[2] = { raw_buf, raw_buf2 };
+    meas_window_build();                        /* only does work after 'm' changed i or v */
+    adi_AFE_SetRunSequenceBlockingMode(hDevice, false);
 
-      char                tmp[300] = {0};
-      q31_t               dft_results_q31[DFT_RESULTS_COUNT]      = {0};
-      q15_t               dft_results_q15[DFT_RESULTS_COUNT]      = {0};
-      q31_t               temp_magnitude[DFT_RESULTS_COUNT/2]     = {0};
-      int16_t             temp_dft_results[DFT_RESULTS_COUNT]     = {0};
-      fixed32_t           magnitude_result[DFT_RESULTS_COUNT/2-1] = {0};
+    PRINT("magnitudes: ");
+    set_electrodes(electrode_entry(n_el, 0));   /* A+, A-, V+, V- onto the four ADG732 muxes */
+    _Bool started = meas_run(bufs[0], &lay);
+    prof_mark(PROF_MUX);
 
-      // This is where we select the electrode sequence. i.e. 8,16 or 32 adjacent or opposition.
-      int16_t* e;
-      if (n_el == 8) {
-        e = (int16_t *)electrode_configuration_8_opposition[econf];
+    for (uint32_t econf = 0; econf < numberofmeasures; econf++) {
+      float     pow_i = 0.0f, pow_v = 0.0f;
+      fixed32_t result;
+
+      _Bool done = started && meas_finish();      /* measurement econf is in bufs[econf & 1] */
+      prof_mark(PROF_SEQ);
+
+      if (econf + 1 < numberofmeasures) {         /* start the next one right away */
+        set_electrodes(electrode_entry(n_el, econf + 1));
+        started = meas_run(bufs[(econf + 1) & 1], &lay);
+        prof_mark(PROF_MUX);
       }
-      else if (n_el == 16) {
-        e = (int16_t *)electrode_configuration_16_opposition[econf];
-      }
-      else if (n_el == 32) {
-        e = (int16_t *)electrode_configuration_32_opposition[econf];
+
+      if (done) {
+        const uint16_t *buf = bufs[econf & 1];
+        if (meas_win == 0) {
+          pow_i = meas_power(&buf[lay.i0], meas_ni);      /* TIA: drive current  */
+          prof_mark(PROF_DFT_I);
+          pow_v = meas_power(&buf[lay.v0], meas_nv);      /* AN_A: voltage pair  */
+        }
+        else {
+          pow_i = meas_power_win(&buf[lay.i0], meas_ni, &meas_wtab[0], &meas_wc_i, meas_win == 2);
+          prof_mark(PROF_DFT_I);
+          pow_v = meas_power_win(&buf[lay.v0], meas_nv, &meas_wtab[meas_ni], &meas_wc_v, meas_win == 2);
+        }
+        prof_mark(PROF_DFT_V);
       }
       else {
-        e = (int16_t *)electrode_configuration_32_adjacent[econf];
-      }
-
-      set_electrodes(e);   /* A+, A-, V+, V- onto the four ADG732 muxes */
-
-      // Now the multiplexers are set, take a measurement.
-      // Get a measurement:
-      // 1. calibrate (only the first time)
-      // 2. sequence enable
-      // 3. take measurement.
-      // 4. sequence disable
-      // 5. put result into new results table
-      // adi_AFE_EnableSoftwareCRC(hDevice, true);
-      /* Perform the Impedance measurement */
-
-      if (ADI_AFE_SUCCESS != adi_AFE_RunSequence(hDevice, seq, (uint16_t *)temp_dft_results, DFT_RESULTS_COUNT))
-      {
         PRINT("FAILED Impedance Measurement");
       }
 
-      convert_dft_results(temp_dft_results, dft_results_q15, dft_results_q31);
-      /* Magnitude calculation */
-      //arm_cmplx_mag_q31(dft_results_q31, temp_magnitude, 2);
-            /* Magnitude calculation */
-      /* Use CMSIS function */
-      arm_cmplx_mag_q31(dft_results_q31, temp_magnitude, DFT_RESULTS_COUNT / 2);
+      /* magnitude = |V| / |I| * rtiaAndGain, in fixed32_t (4 fractional bits) */
+      float m = (pow_i > 0.0f) ? sqrtf(pow_v / pow_i) * rtiaAndGain * 16.0f + 0.5f : 0.0f;
+      result.full = (m < 2147483520.0f) ? (int32_t)m : INT32_MAX;
 
-      // magnitude = magnitude_1 / magnitude_2 * res  ,
-      magnitude_result[0] = calculate_magnitude(temp_magnitude[1], temp_magnitude[0], rtiaAndGain);
-
-      /* Print DFT complex results to console 983039, 0 on my board, and  when it works magnitude is 74333772, 274209844) */
-      //sprintf(tmp, "   magnitudes     = (%u, %u)\r\n", temp_magnitude[0], temp_magnitude[1]);
-      //strcat(msg,tmp);
-
-      sprintf_fixed32(tmp, magnitude_result[0]);
-      strcat(tmp,",");
-      //strcat(msg," ,");
+      fmt_value(tmp, result);                               /* "%8d.%04d," */
+      prof_mark(PROF_CALC);
       PRINT(tmp);
-    } // END  e_config for loop.
-
-    //strcat(msg," \r\n");
+      prof_mark(PROF_PRINT);
+    }
+    adi_AFE_SetRunSequenceBlockingMode(hDevice, true);
     PRINT("\r\n");
     uart_tx_wait();
+    prof_mark(PROF_PRINT);
+
+    if (meas_prof) {
+      /* microseconds per frame for each phase, and the whole frame */
+      char line[160];
+      /* seqwait: waiting for a measurement to finish (the AFE is the limit);  */
+      /* the other phases overlap the next measurement's conversion          */
+      sprintf(line, "#PROF n=%lu mux=%lu seqwait=%lu dfti=%lu dftv=%lu calc=%lu print=%lu total=%lu us\r\n",
+              (unsigned long)numberofmeasures,
+              (unsigned long)(prof_cyc[PROF_MUX]   / 16), (unsigned long)(prof_cyc[PROF_SEQ]   / 16),
+              (unsigned long)(prof_cyc[PROF_DFT_I] / 16),
+              (unsigned long)(prof_cyc[PROF_DFT_V] / 16), (unsigned long)(prof_cyc[PROF_CALC]  / 16),
+              (unsigned long)(prof_cyc[PROF_PRINT] / 16),
+              (unsigned long)((DWT->CYCCNT - frame_t0) / 16));
+      print_long(line);
+    }
+
+    adi_AFE_EnableSoftwareCRC(hDevice, true);
+    adi_AFE_SetDmaRxBufferMaxSize(hDevice, 1024, 0);
+    adi_AFE_SetDataFifoSource(hDevice, (ADI_AFE_DATA_FIFO_SOURCE_TYPE)src);
 }
 /******************************************************************************
     Main code for the imaging function bipolar measurements(not tetrapolar).
@@ -1635,7 +1728,7 @@ static void raw_capture(int16_t mode, const char *args) {
     static const char letters[] = "?abcdefg";
     uint32_t    n_el  = (mode == 3) ? 8 : (mode == 4) ? 16 : (mode == 5) ? 32 : 0;
     uint32_t    index = 0, n = 1024, w = 0;
-    _Bool       tia   = false;
+    _Bool       tia   = false, both = false;
     char        line[TX_CHUNK + 16];
     const char *p = args;
 
@@ -1654,7 +1747,8 @@ static void raw_capture(int16_t mode, const char *args) {
         if (p[0] == 'c' && p[1] == 'h' && p[2] == '=') {
             if      (p[3] == 'i') tia = true;
             else if (p[3] == 'v') tia = false;
-            else { PRINT("#ERR raw ch must be v or i\r\n"); return; }
+            else if (p[3] == 'b') both = true;
+            else { PRINT("#ERR raw ch must be v, i or b\r\n"); return; }
             p += 4;
             continue;
         }
@@ -1676,9 +1770,6 @@ static void raw_capture(int16_t mode, const char *args) {
 
     const int16_t *e = electrode_entry(n_el, index);
 
-    seq_raw[2] = tia ? 0xA0000002 : 0xA0000208;
-    seq_raw[3] = w ? (w * 16) : 1;
-    seq_raw[6] = (n + 32) * RAW_CLKS_PER_SMP;
 
     /* Data FIFO to raw ADC codes, and two DMA cycles of up to 1024 samples */
     uint32_t src = (pADI_AFE->AFE_FIFO_CFG & BITM_AFE_AFE_FIFO_CFG_DATA_FIFO_SOURCE_SEL)
@@ -1687,7 +1778,20 @@ static void raw_capture(int16_t mode, const char *args) {
     adi_AFE_SetDmaRxBufferMaxSize(hDevice, 1024, 1024);
 
     set_electrodes(e);
-    ADI_AFE_RESULT_TYPE res = adi_AFE_RunSequence(hDevice, seq_raw, raw_buf, n);
+    ADI_AFE_RESULT_TYPE res = ADI_AFE_SUCCESS;
+    meas_layout_t       lay = { 0, 0, 0 };
+    if (both) {
+        /* the imaging measurement itself, with the current 'm' settings */
+        res = meas_run(raw_buf, &lay) ? ADI_AFE_SUCCESS : ADI_AFE_ERR_SEQ_CHECK;
+        n   = lay.total;
+        w   = meas_s_us;
+    }
+    else {
+        seq_raw[2] = tia ? 0xA0000002 : 0xA0000208;
+        seq_raw[3] = w ? (w * 16) : 1;
+        seq_raw[6] = (n + 32) * RAW_CLKS_PER_SMP;
+        res = adi_AFE_RunSequence(hDevice, seq_raw, raw_buf, n);
+    }
 
     adi_AFE_SetDmaRxBufferMaxSize(hDevice, 1024, 0);
     adi_AFE_SetDataFifoSource(hDevice, (ADI_AFE_DATA_FIFO_SOURCE_TYPE)src);
@@ -1701,8 +1805,14 @@ static void raw_capture(int16_t mode, const char *args) {
     char hdr[180];
     int  k = sprintf(hdr, "#RAW fw=%s mode=%c i=%lu el=%d,%d,%d,%d ch=%s fs=%d f=%d n=%lu w=%lu ",
                      FW_VERSION, letters[mode], (unsigned long)index, e[0], e[1], e[2], e[3],
-                     tia ? "TIA" : "AN_A", RAW_FS, FREQ, (unsigned long)n, (unsigned long)w);
-    if (tia) {
+                     both ? "TIA+AN_A" : tia ? "TIA" : "AN_A", RAW_FS, FREQ, (unsigned long)n, (unsigned long)w);
+    if (both) {
+        sprintf(hdr + k, "i0=%lu ni=%lu v0=%lu nv=%lu rtia=%d gain=%u.%03u\r\n",
+                (unsigned long)lay.i0, (unsigned long)meas_ni, (unsigned long)lay.v0,
+                (unsigned long)meas_nv, RTIA, (unsigned)(INST_AMP_GAIN * 1000 + 0.5) / 1000,
+                (unsigned)(INST_AMP_GAIN * 1000 + 0.5) % 1000);
+    }
+    else if (tia) {
         sprintf(hdr + k, "rtia=%d\r\n", RTIA);
     }
     else {
@@ -1721,6 +1831,311 @@ static void raw_capture(int16_t mode, const char *args) {
             line[0] = '\0';
         }
     }
+}
+
+/* AN_A settling samples after the input switch, from 'm a=' (rounded up) */
+static uint32_t meas_ga(uint32_t a_us) {
+    return (a_us * (RAW_FS / 1000) + 999) / 1000;
+}
+
+/* Samples one measurement converts into the DMA buffer */
+static uint32_t meas_total(uint32_t ni, uint32_t nv, uint32_t a_us) {
+    return MEAS_SKIP + ni + MEAS_GUARD + meas_ga(a_us) + MEAS_SKIP + nv;
+}
+
+/* Sequencer CRC-8 (polynomial 0x07, start 0x01) over the commands, as the  */
+/* AFE computes it and as afe.c's software CRC does, bit by bit. About 20 us */
+/* per command, so it runs only when the sequence changes.                   */
+static uint8_t seq_crc8(const uint32_t *cmd, uint32_t count) {
+    uint8_t crc = 0x01;
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t d = cmd[i];
+        for (int b = 0; b < 32; b++) {
+            crc = (((d >> 24) ^ crc) & 0x80) ? (uint8_t)((crc << 1) ^ 0x07) : (uint8_t)(crc << 1);
+            d <<= 1;
+        }
+    }
+    return crc;
+}
+
+/* One imaging measurement (fw 2.3.2): entries marked * are patched by meas_run. */
+/* The low byte of the header is the CRC, which meas_run fills in.              */
+static uint32_t seq_meas[] = {
+    11 << 16,     /* command count, CRC                                                   */
+    0x86007788,   /* DMUX_STATE = 8, PMUX_STATE = 8, NMUX_STATE = 7, TMUX_STATE = 7         */
+    0xA0000002,   /* AFE_ADC_CFG: TIA                                                       */
+    0x00000001,   /* * wait s: electrode switch to the ADC start                            */
+    0x80024EF0,   /* AFE_CFG: WAVEGEN_EN = 1 (normally already on)                          */
+    0x80024FF0,   /* AFE_CFG: ADC_CONV_EN = 1, DFT_EN = 0                                   */
+    0x00000000,   /* * wait (skip + ni + guard) samples on TIA                              */
+    0xA0000208,   /* AFE_ADC_CFG: AN_A; the ADC keeps converting                            */
+    0x00000000,   /* * wait (a + skip + nv + 32 spare) samples on AN_A                      */
+    0x80024EF0,   /* AFE_CFG: ADC_CONV_EN = 0, WAVEGEN stays on                             */
+    0x86007788,   /* DMUX_STATE = 8, PMUX_STATE = 8, NMUX_STATE = 7, TMUX_STATE = 7         */
+    0x82000002,   /* AFE_SEQ_CFG: SEQ_EN = 0                                                */
+};
+
+/******************************************************************************
+    Run one imaging measurement on the electrodes already set: TIA samples,
+    then AN_A samples, in one sequence and one DMA buffer (raw_buf).
+    lay gives where each block starts and the samples converted in all.
+    The 32 spare samples at the end only make sure the DMA count is reached;
+    the DMA ignores them.
+*****************************************************************************/
+static _Bool meas_run(uint16_t *buf, meas_layout_t *lay) {
+    uint32_t ga = meas_ga(meas_a_us);
+
+    lay->i0    = MEAS_SKIP;
+    lay->v0    = MEAS_SKIP + meas_ni + MEAS_GUARD + ga + MEAS_SKIP;
+    lay->total = lay->v0 + meas_nv;
+
+    uint32_t w3 = meas_s_us ? (meas_s_us * 16) : 1;
+    uint32_t w6 = (MEAS_SKIP + meas_ni + MEAS_GUARD) * RAW_CLKS_PER_SMP;
+    uint32_t w8 = (ga + MEAS_SKIP + meas_nv + 32) * RAW_CLKS_PER_SMP;
+    if ((seq_meas[0] & 0xFF) == 0 || w3 != seq_meas[3] || w6 != seq_meas[6] || w8 != seq_meas[8]) {
+        /* the settings changed: patch the sequence and put its CRC in the  */
+        /* header, so imaging frames can run with the software CRC off      */
+        seq_meas[3] = w3;
+        seq_meas[6] = w6;
+        seq_meas[8] = w8;
+        seq_meas[0] = (seq_meas[0] & 0xFFFF0000) | seq_crc8(&seq_meas[1], seq_meas[0] >> 16);
+    }
+
+    return ADI_AFE_SUCCESS == adi_AFE_RunSequence(hDevice, seq_meas, buf, lay->total);
+}
+
+/******************************************************************************
+    Wait for a measurement started by meas_run in non-blocking mode, then stop
+    the sequencer and check the CRC and command count, as adi_AFE_RunSequence
+    does in blocking mode. Gives up after 200 ms.
+*****************************************************************************/
+static _Bool meas_finish(void) {
+    const uint32_t t0  = DWT->CYCCNT;
+    bool_t         dma = false, fin = false;
+
+    while (!(dma && fin)) {
+        adi_AFE_GetRxDmaComplete(hDevice, &dma);
+        adi_AFE_GetSeqFinished(hDevice, &fin);
+        if (DWT->CYCCNT - t0 > 16000000 / 5) {
+            adi_AFE_SeqAbort(hDevice);
+            adi_AFE_SetSeqState(hDevice, ADI_AFE_SEQ_STATE_IDLE);
+            return false;
+        }
+    }
+    _Bool ok = (ADI_AFE_SUCCESS == adi_AFE_SeqStop(hDevice)) &&
+               (ADI_AFE_SUCCESS == adi_AFE_SeqCheck(hDevice, seq_meas));
+    adi_AFE_SetSeqState(hDevice, ADI_AFE_SEQ_STATE_IDLE);
+    return ok;
+}
+
+/******************************************************************************
+    Power of the 25 kHz component of n raw ADC samples (n a multiple of 32).
+
+    The cos/sin table repeats every 32 samples, so the samples are first
+    summed per table position (one add each), then correlated once: 64
+    multiplies per block instead of 2 per sample. n is a whole number of
+    table periods, so the ADC offset cancels and no window is needed.
+
+    Returns |sum x[k] * exp(-j*2*pi*5k/32) / n|^2 in Q15-scaled ADC codes. Only
+    the ratio of two powers is used, so the scale doesn't matter.
+*****************************************************************************/
+__attribute__((optimize("O2")))
+static float meas_power(const uint16_t *x, uint32_t n) {
+    int32_t fold[MEAS_PERIOD] = { 0 };          /* at most 63 samples per entry */
+
+    for (uint32_t k = 0; k < n; k += MEAS_PERIOD) {
+        for (uint32_t j = 0; j < MEAS_PERIOD; j++) {
+            fold[j] += x[k + j];
+        }
+    }
+    int64_t re = 0, im = 0;
+    int32_t off = (int32_t)(n / MEAS_PERIOD) * 0x8000;   /* raw codes are offset binary */
+    for (uint32_t j = 0; j < MEAS_PERIOD; j++) {
+        int32_t v = fold[j] - off;
+        re += (int64_t)v * meas_cos[j];
+        im += (int64_t)v * meas_sin[j];
+    }
+    float fr = (float)re / (float)n, fi = (float)im / (float)n;
+    return fr * fr + fi * fi;
+}
+
+/******************************************************************************
+    Build the Hann tables and their constants for the current i and v (fw
+    2.4.0). Runs only when they changed: about 2000 cosf calls.
+*****************************************************************************/
+static void meas_window_one(int16_t *w, uint32_t n, meas_wconst_t *c) {
+    c->wsum = c->k0c = c->k0s = c->k1c = c->k1s = 0.0;
+    for (uint32_t k = 0; k < n; k++) {
+        float  h  = 0.5f - 0.5f * cosf(6.2831853f * (float)k / (float)n);
+        int32_t q = (int32_t)(h * 32767.0f + 0.5f);
+        w[k] = (int16_t)q;
+        double wf = q / 32768.0;
+        c->wsum += wf;
+        c->k0c  += wf * meas_cos[k % MEAS_PERIOD];
+        c->k0s  += wf * meas_sin[k % MEAS_PERIOD];
+        c->k1c  += wf * meas_cos[k % MEAS_PERIOD] * (double)k;
+        c->k1s  += wf * meas_sin[k % MEAS_PERIOD] * (double)k;
+    }
+}
+
+static void meas_window_build(void) {
+    if (meas_wtab_ni == meas_ni && meas_wtab_nv == meas_nv) {
+        return;
+    }
+    meas_window_one(&meas_wtab[0], meas_ni, &meas_wc_i);
+    meas_window_one(&meas_wtab[meas_ni], meas_nv, &meas_wc_v);
+    meas_wtab_ni = meas_ni;
+    meas_wtab_nv = meas_nv;
+}
+
+/******************************************************************************
+    Power of the 25 kHz component of n raw ADC samples through a window w
+    (Hann, Q15), normalised by the window's sum so that it matches
+    meas_power for a steady tone. With detrend, the block's least-squares
+    straight line is removed first; that is done exactly through the window
+    constants in c, so the sample loop only adds two sums.
+*****************************************************************************/
+__attribute__((optimize("O2")))
+static float meas_power_win(const uint16_t *x, uint32_t n, const int16_t *w,
+                            const meas_wconst_t *c, _Bool detrend) {
+    int64_t re = 0, im = 0, s0 = 0, s1 = 0;
+
+    for (uint32_t k = 0; k < n; k += MEAS_PERIOD) {
+        for (uint32_t j = 0; j < MEAS_PERIOD; j++) {
+            int32_t v  = (int32_t)x[k + j] - 0x8000;
+            int32_t xw = v * w[k + j];                  /* |v * w| < 2^30, kept whole */
+            re += (int64_t)xw * meas_cos[j];            /* < 2^45 per sample */
+            im += (int64_t)xw * meas_sin[j];
+            s0 += v;
+            s1 += (int64_t)(k + j) * v;
+        }
+    }
+    double fr = (double)re / 32768.0, fi = (double)im / 32768.0;   /* w back to a fraction */
+    if (detrend) {
+        /* x = a + b (k - kc) + rest, kc the block centre */
+        double kc  = 0.5 * (double)(n - 1);
+        double skk = (double)n * ((double)n * n - 1.0) / 12.0;    /* sum (k - kc)^2 */
+        double a   = (double)s0 / (double)n;
+        double b   = ((double)s1 - kc * (double)s0) / skk;
+        fr -= a * c->k0c + b * (c->k1c - kc * c->k0c);
+        fi -= a * c->k0s + b * (c->k1s - kc * c->k0s);
+    }
+    fr /= c->wsum;
+    fi /= c->wsum;
+    return (float)(fr * fr + fi * fi);
+}
+
+/******************************************************************************
+    One imaging value and its comma, exactly as sprintf_fixed32 then ","
+    printed it ("%8d.%04d,"), without sprintf. Negative values, which imaging
+    never produces, still go through sprintf_fixed32.
+*****************************************************************************/
+static void fmt_value(char *out, fixed32_t v) {
+    if (v.full < 0) {
+        sprintf_fixed32(out, v);
+        strcat(out, ",");
+        return;
+    }
+    uint32_t ip = (uint32_t)v.full >> 4;
+    uint32_t fp = ((uint32_t)v.full & 0x0F) * FIXED32_LSB_SIZE;
+    char     digits[12];
+    int      nd = 0;
+    do {
+        digits[nd++] = (char)('0' + ip % 10);
+        ip /= 10;
+    } while (ip);
+    int pad = 8 - nd;
+    while (pad-- > 0) {
+        *out++ = ' ';
+    }
+    while (nd) {
+        *out++ = digits[--nd];
+    }
+    *out++ = '.';
+    out[3] = (char)('0' + fp % 10);  fp /= 10;
+    out[2] = (char)('0' + fp % 10);  fp /= 10;
+    out[1] = (char)('0' + fp % 10);  fp /= 10;
+    out[0] = (char)('0' + fp % 10);
+    out[4] = ',';
+    out[5] = '\0';
+}
+
+/******************************************************************************
+    'm': imaging block lengths and waits (fw 2.3.0).
+
+        m [i=<samples>] [v=<samples>] [s=<us>] [a=<us>] [w=0|1|2] [p=0|1]
+
+    i   TIA (drive current) samples per measurement (default 64 = 0.4 ms)
+    v   AN_A (voltage pair) samples per measurement (default 416 = 2.6 ms)
+        i and v: multiples of 32 (5 periods of 25 kHz); all samples of one
+        measurement, i + v + a*0.16 + 40, must fit the 2048-sample buffer
+    s   microseconds from the electrode switch to the ADC start (default 150)
+    a   microseconds of extra AN_A settling after the input switch, on top
+        of the 16 dropped samples (default 50, at most 1000)
+    w   DFT window: 0 rectangular, 1 Hann, 2 Hann after removing
+        each block's straight-line baseline (fw 2.4.0; default from 2.4.1)
+    p   1: after each frame, print '#PROF ...', the microseconds spent per
+        phase (mux, sequences, DFTs, calculation, printing) and in total
+
+    Prints the settings after any change, or on a bare 'm':
+        #MEAS i=64 v=416 s=150 a=50 w=2 p=0 skip=16 fs=160000
+    Settings last until reset. Errors print one '#ERR m ...' line and change
+    nothing. Neither line contains ':', so imaging parsers ignore them.
+*****************************************************************************/
+static void meas_config(const char *args) {
+    uint32_t    ni = meas_ni, nv = meas_nv, s_us = meas_s_us, a_us = meas_a_us;
+    _Bool       prof = meas_prof;
+    uint32_t    win  = meas_win;
+    char        line[96];
+    const char *p = args;
+
+    while (*p) {
+        char *end;
+        if (*p == ' ') {
+            p++;
+            continue;
+        }
+        if (p[0] == 'w' && p[1] == '=' && p[2] >= '0' && p[2] <= '2') {
+            win = (uint32_t)(p[2] - '0');
+            p += 3;
+            continue;
+        }
+        if (p[0] == 'p' && p[1] == '=' && (p[2] == '0' || p[2] == '1')) {
+            prof = (p[2] == '1');
+            p += 3;
+            continue;
+        }
+        if ((p[0] == 'i' || p[0] == 'v' || p[0] == 's' || p[0] == 'a') && p[1] == '=') {
+            unsigned long v = strtoul(p + 2, &end, 10);
+            if (end == p + 2) { PRINT("#ERR m bad number\r\n"); return; }
+            if      (p[0] == 'i') ni   = v;
+            else if (p[0] == 'v') nv   = v;
+            else if (p[0] == 's') s_us = v;
+            else                  a_us = v;
+            p = end;
+            continue;
+        }
+        PRINT("#ERR m arguments are i=, v=, s=, a=, w=0|1|2, p=0|1\r\n");
+        return;
+    }
+    if (ni < MEAS_PERIOD || ni > MEAS_N_MAX || (ni % MEAS_PERIOD) ||
+        nv < MEAS_PERIOD || nv > MEAS_N_MAX || (nv % MEAS_PERIOD)) {
+        PRINT("#ERR m i and v must be multiples of 32\r\n");
+        return;
+    }
+    if (s_us > 100000 || a_us > 1000) { PRINT("#ERR m s must be at most 100000 and a at most 1000\r\n"); return; }
+    if (meas_total(ni, nv, a_us) > RAW_MAX_SAMPLES) {
+        PRINT("#ERR m i + v + a*0.16 + 40 must be at most 2048 samples\r\n");
+        return;
+    }
+
+    meas_ni = ni;  meas_nv = nv;  meas_s_us = s_us;  meas_a_us = a_us;  meas_prof = prof;
+    meas_win = win;
+    sprintf(line, "#MEAS i=%lu v=%lu s=%lu a=%lu w=%lu p=%d skip=%d fs=%d\r\n",
+            (unsigned long)meas_ni, (unsigned long)meas_nv,
+            (unsigned long)meas_s_us, (unsigned long)meas_a_us, (unsigned long)meas_win,
+            (int)meas_prof, MEAS_SKIP, RAW_FS);
+    PRINT(line);
 }
 
 

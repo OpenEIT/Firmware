@@ -89,6 +89,14 @@ $(BUILD)/fw_git.h: FORCE | $(BUILD)
 
 $(BUILD)/Spectra.o: $(BUILD)/fw_git.h
 
+# The drivers on the imaging path without ADI_DEBUG (fw 2.3.1+): in debug
+# builds every AFE call recomputes the clock frequency as a parameter check,
+# which cost about 240 us per adi_AFE_RunSequence, and each GPIO call checks its
+# arguments. These drivers keep their device structures private, so mixing is
+# safe. uart.c keeps ADI_DEBUG: uart.h declares debug-only types.
+NODEBUG_OBJ := afe.o afe_lib.o dma.o gpio.o system.o
+$(addprefix $(BUILD)/,$(NODEBUG_OBJ)): CFLAGS := $(filter-out -DADI_DEBUG,$(CFLAGS))
+
 $(BUILD)/%.o: %.c | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 

@@ -1,6 +1,6 @@
 # Spectra firmware acquisition speed-up: running log
 
-**Goal:** faster imaging frames on the ADuCM350 Spectra with firmware changes alone. Today a 16-electrode frame takes 7.78 s (fw 2.0.0, measured); the target is about 0.7 s. Reconstruction in the dashboard takes milliseconds, so acquisition is the bottleneck.
+**Goal:** faster imaging frames on the ADuCM350 Spectra with firmware changes alone. A 16-electrode frame took 7.78 s with fw 2.0.0; fw 2.4.1 takes 0.73 s with 0.16 % noise at its power-up defaults; the target is about 0.7 s. Reconstruction in the dashboard takes milliseconds, so acquisition is the bottleneck.
 **Plan and background:** the private Claude Doc "Spectra: faster EIT acquisition and raw signal capture" (Jean has the link), summarised below.
 **Bench tool:** `tools/bench_frames.py`. Run it from the repo root with the dashboard closed and the board in mode d.
 - `record --label <fw> --frames 20` writes `bench/<label>_<date>.csv`.
@@ -18,13 +18,14 @@
 | 1. Remove the 13 ms dead wait; keep WAVEGEN on | 2.0.1 | **Done.** On the board. Interleaved saline check: values match 2.0.0 (+0.12 %, within the 0.6 % run-to-run change) | **5.36 s** (est. 5.1) | 1.45x faster, 27.9 ms per measurement. Noise unchanged |
 | 2. Line parser + `r` raw capture + dashboard Raw panel | 2.1.0 | Firmware and `bench_frames.py raw` done and on the board; imaging unchanged (+0.09 %). Dashboard Raw panel not started | 5.35 s | AN_A shows a ~61 kHz tone besides 25 kHz (see log) |
 | 3. Check mux clipping on V3 (P1–P4 removed, saline, scope) | | Not started | | |
-| 4. Measure settling after a mux switch (raw capture) | | Not started | | |
-| 5. TIA once per drive pair | | Not started | est. 2.8 s | |
-| 6. DFT window sweep (12.85, 6.4, 3.2, 2.0, 1.0 ms) | | Not started | est. 0.7 s at 2 ms | |
-| 7. UART TX buffer 1 KB + direct mux pin writes | | Not started | | |
+| 4. Measure settling after a mux switch (raw capture) | 2.1.0 | **Done** with raw captures (see log) | | TIA within 0.1 % after 0.2 ms; AN_A 25 kHz amplitude within 0.6 % after 0.2 ms (the longer "settling" first logged was the 61 kHz beat, see log) |
+| 5. TIA once per drive pair | 2.2.0 | **Dropped: invalid on V3.** The drive current changes by up to 25 % with the voltage pair (see log). Replaced by a 1 ms TIA window (2.2.1), which **hung the board** (recovered to 2.1.0 with the J-Link) | 3.10 s (2.2.0) | 2.2.0 values off by −38 % to +43 % |
+| 6. Raw ADC + on-chip DFT (replaces the hardware DFT for imaging) | 2.3.0 | **Done.** On the board. Interleaved saline check: values match 2.1.0 (−0.15 %, 10th–90th percentile 0.995–1.003). Block lengths and waits set at run time with `m` | **1.81 s** (TIA 1 ms, AN_A 4 ms); 1.33 s with AN_A 2 ms | 2.95x faster than 2.1.0. Frame-to-frame noise 0.25 % (was 0.11 %) |
+| 7. Cut the per-measurement overhead | 2.3.2 | **Done.** On the board. One sequence per measurement, CRC precomputed, imaging drivers built without `ADI_DEBUG`, folded DFT, own number formatter, and a two-buffer pipeline (the CPU works on measurement k while k+1 converts). Interleaved saline check: values match 2.3.0 (−0.23 %, within the 0.27 % run-to-run change) | **1.19 s** default; **0.79 s** with `m v=320`; 0.72 s with `m i=96 v=320` | 1.53x faster than 2.3.0 at the same settings; 4.5x faster than 2.1.0. The AFE's waits and samples are now the whole frame time |
+| 7b. Noise without longer frames: Hann window + baseline removal, shorter TIA block, shorter settle | 2.4.0 | **Done.** Power-up defaults since 2.4.1 (i=64 v=416 s=150 w=2) | **0.73 s** | Noise 0.40 → 0.15 % at the same frame time, values unchanged. The noise is channel-independent (electronic), not saline motion |
 | 8. In-amp gain (RG) from raw captures | hardware | Not started | | |
 
-Per-measurement overhead beyond the sequencer waits is about 1.5 ms (sequence start-up, mux GPIO, printing). Step 7 targets it.
+Per-measurement overhead beyond the ADC samples and waits: about 1.9 ms in 2.3.0, about 0.2 ms in 2.3.2 (sequence start-up and mux pins; the DFT, calculation and printing overlap the next measurement). Frame time is now set by `m`: roughly 192 × (s + (i + v + 72) × 6.25 µs + 0.2 ms). The noise trade-off is the open choice: AN_A 4 ms gives 0.26 % frame-to-frame noise, 2 ms gives 0.42 %.
 
 ## The plan in brief
 
@@ -54,6 +55,110 @@ V3, and V4 as drawn, run the ADG732 muxes from a single 3.3 V supply (VDD = VCC_
 
 ## Log
 
+- **5 Dec 2026: fw 2.4.1, the fast settings are now the power-up defaults: i=64 v=416 s=150 w=2.** Nothing has to be sent; `m` replies `#MEAS i=64 v=416 s=150 a=50 w=2 p=0 skip=16 fs=160000`. 20 frames on saline straight after flashing: **0.734 s per frame, median channel noise 0.157 %** (`bench/fw2.4.1_20261205_133005.csv`; image `bench/hex/fw2.4.1.hex`, CRC 0x7FA9FCE5). The values use the same code as w=2 on 2.4.0, which matched the plain window (1.0000). Against the start: 2.0.0 took 7.78 s per frame, 2.1.0 5.35 s at 0.10–0.13 % noise.
+- **5 Dec 2026: fw 2.4.0, Hann window with baseline removal. Noise 0.40 → 0.15 % at 0.80 s per frame; 0.73 s with a 150 µs settle, same noise.**
+  - **150 µs settle on fw 2.3.2 (plain window)**, `m i=64 v=416`, s=150 against s=500: values +0.00 %, frame 0.80 → 0.73 s, but noise 0.39 → 0.50 % (files `s500_*`, `s150_*`, 13:18–13:19). Likely the TIA's decaying DC offset: its slope is steepest just after the switch and leaks through a plain window.
+  - **New `m w=0|1|2`** (fw 2.4.0): 0 plain folded DFT (the 2.3.2 code, default), 1 periodic Hann, 2 Hann after removing each block's least-squares straight line. The Hann tables (Q15) and their constants are rebuilt only when i or v change (`meas_window_build`), in RAM1 (now 12 of 16 KB). The baseline is removed exactly through precomputed window sums, so the sample loop only adds two sums. Checked offline against a float reference on the saved raw captures: within 0.013 % (a first version that shifted each windowed sample right by 15 bits was off by up to 0.14 % on a weak channel). A pure ramp gives exactly 0 through w=2, but 74 codes of 25 kHz through w=1 (5 codes per sample over 416 samples).
+  - CPU time per measurement at i=64 v=416: w=0 0.67 ms, w=1 2.06 ms, w=2 2.60 ms, all hidden behind the 3.8 ms sequence (frame 0.795 s in each case; `#PROF seqwait` stays above 0).
+  - **A/B on one image** (saline, A B B A, 2 × 15 frames, `m i=64 v=416`):
+
+    | A → B | Noise | Values B / A |
+    | --- | --- | --- |
+    | w=0 → w=1 (s=500) | 0.40 → **0.15 %** | 1.0000 (0.998–1.002) |
+    | w=1 → w=2 (s=500) | 0.165 → 0.159 % | 1.0000 (0.999–1.001) |
+    | w=2: s=500 → s=150 | 0.155 → 0.152 %, frame 0.80 → **0.73 s** | 1.0000 (0.999–1.001) |
+
+    Files `w0_*`, `w1_*`, `w2_*`, `w2s500_*`, `w2s150_*` (13:21–13:24); image `bench/hex/fw2.4.0.hex` (CRC 0xC61427AC).
+  - With w=2, the 150 µs settle no longer costs noise: removing the TIA's DC slope was what the short settle needed.
+  - Against 2.1.0 (5.35 s per frame, noise 0.10–0.13 %): `m i=64 v=416 s=150 w=2` gives 0.73 s and 0.15 %. Values: w=0 runs the 2.3.2 code unchanged, and w=2 matches w=0 (1.0000), so the chain to 2.1.0 holds (about −0.4 %, see the 2.3.2 entry).
+  - Defaults were left at i=160 v=640 s=500 w=0 in 2.4.0; 2.4.1 makes i=64 v=416 s=150 w=2 the default.
+- **5 Dec 2026: the settling after a mux switch is shorter than logged; what looked like AN_A settling was the 61 kHz tone.** Re-read of `bench/raw/settle_i5_v_*`, `settle_i5_i_*` and `vsw_i185_v_*` (raw, w=0, 32-sample blocks):
+  - AN_A, the 25 kHz amplitude: 1.22 (i=5) or 0.81 (i=185) of final in the first 0.2 ms, then within 0.6 % by 0.2 ms. After that it swings between 0.97 and 1.006 with a 1.2 ms period that repeats to the end of the capture (6 ms). That swing is the beat of the ~61 kHz tone in short blocks, not settling. The earlier "AN_A ~0.8 ms after a drive change" came from these swings.
+  - TIA: the 25 kHz amplitude is within 0.1 % by 0.2 ms. Its DC offset decays slowly (−828 → −25 codes over about 3 ms, time constant about 1 ms). A whole-period DFT almost ignores DC; a slope leaks a little, and a Hann taper or a removed linear baseline would cut that further.
+  - So the useful-time cost per measurement is mostly the fixed `s` wait (500 µs), not a long transient. Subtracting a model of the transient isn't needed for the 25 kHz part: it is over in about 0.2 ms. Removing the DC trend is cheap and fits with the Hann work.
+  - To check on the board: `m s=150` against `m s=500` with interleave (values must not move).
+- **5 Dec 2026: noise tests without longer frames (ideas 1, 3 and 9 of 10; fw 2.3.2, saline).**
+  - **Idea 1, tapered window against the ~61 kHz tone, offline.** New `tools/raw_repeat.py` repeats `r ch=b` captures; new `tools/raw_noise.py` compares estimators on them. 20 captures each at i=5, 50 and 100 with `m v=1280`, so 2, 4 and 8 ms windows come from the same data. Files `bench/raw/rep_i{5,50,100}_20261205_130403.csv`.
+    - The interfering tone is on every AN_A capture: 220–240 codes, at 60.0, 60.5 and 61.5 kHz in the three files, so its frequency drifts.
+    - Capture-to-capture ratio noise:
+
+      | Measurement (25 kHz signal) | rect 2 ms | Hann 2 ms | two-tone fit 2 ms | rect 4 ms | Hann 4 ms |
+      | --- | --- | --- | --- | --- | --- |
+      | i=50 (58 codes, tone 4x larger) | 0.58 % | **0.29 %** | 0.27 % | 0.55 % | **0.24 %** |
+      | i=100 (149 codes) | 0.17 % | 0.18 % | 0.16 % | 0.13 % | **0.10 %** |
+      | i=5 (490 codes) | 0.15 % | 0.16 % | 0.15 % | 0.14 % | 0.14 % |
+
+    - Hann halves the noise on weak channels and changes little on strong ones. Blackman-Harris is a little worse than Hann. The two-tone fit is barely better than Hann and needs the drifting tone tracked, so Hann is the practical choice. Means against rect: −0.03 to −0.11 % on weak channels (rect picks up leaked tone power), under 0.01 % on strong ones.
+    - On the strong channel the noise does not fall with longer windows (0.15, 0.14, 0.14 % at 2, 4, 8 ms): a floor that is not white ADC noise.
+  - **Idea 3, current samples moved to the voltage block, same frame time.** `interleave "i160v320=m i=160 v=320" "i64v416=m i=64 v=416"`, 2 rounds × 15 frames: noise 0.46 → **0.41 %** (as √(416/320) predicts), values −0.01 %, frame 0.80 s both. Files `i160v320_*`, `i64v416_*` (13:07–13:08). The shorter TIA block adds no visible noise.
+  - **Idea 9, how much of the noise is the phantom.** 60 frames at `m i=64 v=416`, `bench/long-i64v416_20261205_130933.csv`:
+    - Per-channel noise median 0.405 % (quartiles 0.26–0.92 %); the successive-difference noise is the same, 0.405 %, so there is no slow drift within 48 s.
+    - Shared patterns across channels (principal components of the relative deviations) hold about 3 % of the variance beyond a shuffled baseline. Removing the top three changes the median noise from 0.405 to 0.393 %.
+    - The quietest quarter of channels (median 0.19 %): frame-to-frame changes are uncorrelated between channels (mean correlation −0.003, shuffled 0.012).
+    - So the frame-to-frame noise is almost all channel-independent, which points to the electronics, not saline motion. Motion slower than about a minute, like the earlier run-to-run steps, would not show here.
+    - A prediction of the electronic noise from the white residuals of the raw captures overshot the measured noise on all three channels (0.35 / 1.25 / 0.62 % predicted, 0.22 / 1.02 / 0.12 % measured). The residuals probably still hold excitation harmonics that whole-period windows reject. Inconclusive, not used.
+    - A resistor load would still give the direct electronic floor.
+  - Not yet in firmware: the Hann window. With i=64 v=416 (0.80 s per frame), Hann should bring the weak channels down by about half. A taper can't use the folded DFT (one multiply per sample again), but the pipeline hides the CPU time.
+- **5 Dec 2026: fw 2.3.2, per-measurement overhead removed (step 7). 1.19 s per frame at the 2.3.0 settings, 0.79 s with a 2 ms voltage window; values unchanged.**
+  - **`m` A/B on one image** (fw 2.3.0, saline, A B B A, no reflashing; `bench_frames.py interleave` now takes `label="m ..."`):
+    - settle `s=1000` against `s=500`: values +0.00 % (10th–90th percentile 0.998–1.002), so 0.5 ms is enough. Files `s500_*`, `s1000_*` (12:41–12:42).
+    - AN_A `v=320` (2 ms) against `v=640` (4 ms): values +0.00 % (0.998–1.003); frame 1.82 → 1.33 s; noise 0.26 → 0.42 %. Files `v640_*`, `v320_*` (12:43).
+  - **Profile.** New `m p=1` prints `#PROF ...` after each frame: microseconds per phase from the DWT cycle counter (fw 2.3.1 added it). For 2.3.0 per measurement: two sequences 7.2 ms against 6.1 ms of waits and samples; DFTs 1.5 ms (1.75 µs per sample at 16 MHz); ratio and `sprintf` 235 µs; printing 60 µs (the UART is interrupt-driven and not a limit).
+  - **Sequence overhead, about 650 µs per `adi_AFE_RunSequence`, had two causes:**
+    - `ADI_DEBUG` builds recompute the clock frequency in every AFE call as a parameter check (about 240 µs per sequence). `gcc/Makefile` now builds `afe.c afe_lib.c dma.c gpio.c system.c` without `ADI_DEBUG`; their device structures are private. `uart.c` keeps it, because `uart.h` declares debug-only types.
+    - With the software CRC on, `adi_AFE_SeqCheck` recomputes the sequence CRC bit by bit after every run (about 400 µs for 11 commands). `meas_run` now puts the CRC in the header (`seq_crc8`, checked against afe.c's routine on 2000 random sequences) whenever the settings change, and imaging frames run with the software CRC off. Remaining overhead: 81 µs per sequence.
+  - **One sequence per measurement.** The ADC keeps converting and only `AFE_ADC_CFG` switches from TIA to AN_A, so the two blocks are ranges of one DMA buffer: [16 skip][TIA i][8 guard][a][16 skip][AN_A v]. `r ch=b` (and `bench_frames.py raw --ch b`) dumps one such measurement. A dump at i=5 shows the switch reaching the data at sample 181, against 184 planned: the TIA block (16–175) is clean with 5 samples to spare, and the switch transient is over by about sample 191, 17 samples before the AN_A block starts (208). File `bench/raw/merged_i5_20261205_124923.csv`.
+  - **DFT folded:** the table repeats every 32 samples, so samples are summed per table position (one add each) and correlated once (64 multiplies). One `sqrtf` per measurement (power ratio), and a hand-written `%8d.%04d,` formatter instead of `sprintf`.
+  - **Pipeline:** two raw buffers (RAM1 now 8 of 16 KB). The sequence runs in the SDK's non-blocking mode. While measurement k+1 converts, the CPU reduces and prints measurement k. `meas_finish` polls the DMA and end-of-sequence flags, then stops the sequencer and checks the CRC, as blocking mode did; it gives up after 200 ms.
+  - **Frame times (2.3.2, `m p=1`):**
+
+    | Setting | Frame |
+    | --- | --- |
+    | default (i=160, v=640) | 1.178 s |
+    | v=320 | 0.794 s |
+    | i=96 v=320 | 0.717 s |
+    | i=32 v=32 s=0 a=0 | 0.260 s (limited by the 2.7 KB of text per frame at 115200 baud) |
+
+  - **Interleaved saline check, 2.3.2 against 2.3.0** (default settings, A B B A, 2 × 10 frames): median ratio 0.9977 (10th–90th percentile 0.9959–1.0001); same-image run-to-run change up to 0.27 %; frame 1.813 → 1.187 s. Files `bench/fw2.3.0_20261205_125515.csv`, `_125631`, `bench/fw2.3.2_20261205_125538.csv`, `_125601`; image `bench/hex/fw2.3.2.hex` (CRC 0x0DB62575). Against 2.1.0 the chain gives about −0.4 %, close to the run-to-run limit; a direct 2.1.0 against 2.3.2 run would settle it.
+  - Stack: `multiplex_adg732` 272 B (it holds the `#PROF` line), `meas_power` 160 B, `raw_capture` 400 B. Deepest imaging chain about 600 B.
+  - **Still to choose:** the default voltage window. 4 ms (1.19 s, 0.26 % noise) or 2 ms (0.79 s, 0.42 % noise). See the noise-tests entry above for options that lower the noise at the same frame time.
+- **5 Dec 2026: fw 2.3.0, imaging from raw ADC blocks with an on-chip DFT (step 6). 1.81 s per frame, values unchanged.**
+  - The 2.2.1 change (1 ms TIA hardware DFT, which hung the board) was undone in `Source/sequences.h` and `Source/version.h` first.
+  - Each measurement: switch the electrodes, wait `s` (500 µs), run a raw TIA block, wait `a` (50 µs), run a raw AN_A block. Both use `seq_raw` (the `r` capture sequence) and `adi_AFE_RunSequence`; the FIFO is empty at each start because SeqStop disables it. The first 16 samples of a block are dropped (ADC filter settling). The rest are correlated with a 32-entry cos/sin table (5 periods of 25 kHz at 160 kSPS) in int64. Value = (|V|/Nv)/(|I|/Ni) × the same RTIA×1.5/INST_AMP_GAIN, in the same fixed32 format, so the output is unchanged for the dashboard.
+  - Defaults: TIA 160 samples (1 ms), AN_A 640 samples (4 ms). New line command `m [i=] [v=] [s=] [a=]` changes them until reset and replies `#MEAS i=160 v=640 s=500 a=50 skip=16 fs=160000`; i and v are multiples of 32, from 32 to 2016.
+  - Interleaved saline check, 2 rounds × 10 frames, A B B A: 2.3.0 / 2.1.0 median ratio 0.9985 (10th–90th percentile 0.9947–1.0032); same-image run-to-run change up to 0.53 %. Frame time 5.351 → 1.813 s (2.95x). Frame-to-frame noise 0.25 % against 0.10–0.13 % for 2.1.0, as expected from a 4 ms AN_A window instead of 12.85 ms. Files: `bench/fw2.1.0_20261205_123411.csv`, `bench/fw2.3.0_20261205_123445.csv`, `_123516`, `bench/fw2.1.0_20261205_123630.csv`; image `bench/hex/fw2.3.0.hex` (CRC 0x8986B6A3).
+  - Frame time against the `m` settings (16 el): i=160 v=640 1.78–1.83 s; i=160 v=320 1.33 s; i=32 v=32 s=500 a=50 0.66 s; i=32 v=32 s=0 a=0 0.56 s. Each AN_A sample costs about 8 µs of frame time per measurement (6.25 µs ADC + the CPU DFT at 16 MHz).
+  - Stack: `multiplex_adg732` 80 B (was 776), `meas_block` 40 B.
+  - Not checked yet: noise and values at shorter AN_A windows (v=320, 2 ms); whether `s` can drop below 500 µs.
+- **5 Dec 2026: board recovered from the 2.2.1 hang; it runs 2.1.0 again.** `v` replies `fw=2.1.0 mode=d` and frames stream.
+  - USB-only power can't reach the bootloader. Unplugging USB cuts both the chip and the FTDI, and on replug the 0.5 s bootloader window closes before Windows brings COM3 back. Toggling DTR/RTS does not reset the chip either.
+  - The serial route needs the battery connected and USB left plugged in, with the board power-cycled from its own switch. The catcher must not keep TX high the whole time, or the FTDI may back-power the chip through its RX pin.
+  - What worked: battery on, USB unplugged, J-Link. `make flash-full` was not used, because it rebuilds the app from the working tree (2.2.1). Instead, `spectra_flash.py merge build/spectra_bl.hex ../bench/hex/fw2.1.0.hex -o full.hex -b full.bin`, then J-Link `loadfile full.hex`, `verifybin full.bin 0x0`. The image covers 0x0000-0xF3FC. Verify passed.
+  - The J-Link probe needs its own USB cable to the PC; Commander's "Cannot connect to the probe" means the PC doesn't see it.
+  - Why 2.2.1 (1 ms TIA hardware DFT) hangs is still unknown. The step 6 route (raw ADC plus on-chip DFT) avoids it.
+- **5 Dec 2026: review of the contributor's modified firmware (2022–23) and board, kept outside this repo.** The board was power-cycled with 2.2.1 on it and is still silent, so 2.2.1 really hangs (not a power loss). Recovery is still pending.
+  - **Hardware differs from V3:** a balanced constant-current source (not the AFE voltage drive), ±2.5 V mux supplies "to get the AC signals through", larger input coupling caps, and output coupling caps moved after the muxes.
+  - **No current measurement at all.** The constant-current sequence measures only AN_A, and the magnitude is computed from V alone. That relies on the current being constant. **On V3 the current changes by up to 25 % with the voltage pair (entry below), so V3 needs a current reading for every measurement.**
+  - **The speed came from raw ADC + a short software DFT**, not from the hardware DFT, whose 13 ms windows it kept. Per measurement:
+    - set the mux pins (178 µs as measured there);
+    - one sequence: FIFO to raw ADC, DAC update at ACLK/50, waveform phase offset (`AFE_WG_PHASE`), WAVEGEN on, wait 20 periods, ADC on for 88 samples;
+    - discard the first 14 samples and run a 64-point fixed-point FFT on the CPU (≈0.56 ms).
+    - Excitation is 20 kHz, so 160 kSPS is 8 samples per period and 64 samples (0.4 ms) is exactly 8 periods. It reported about 2.2 ms per measurement and about 1 image per second.
+  - It reported a **signed** magnitude (the real part, with the waveform phase set so the signal lies on the real axis), because EIDORS needed the sign of the transimpedance.
+  - Its own comparison sheet puts the software result within about 2–5 % of the hardware DFT. It noted "weird timing issues" with the software path at one point, and removing an offset from the sequence.
+  - **What applies to V3:**
+    1. Short windows of whole periods work well enough for imaging (it used 0.4 ms). Our raw data puts V3 voltage noise at 1.28 % for 1 ms and 0.92 % for 2 ms.
+    2. Raw ADC capture with an on-chip single-bin DFT (Goertzel, or a dot product with a 32-entry sine/cosine table at 25 kHz = 5 periods) avoids the hardware DFT entirely. Our raw capture path already works reliably, while the 1 ms hardware-DFT build (2.2.1) hangs.
+    3. V3 must capture the current too: per measurement, the TIA then AN_A in one sequence (switching `AFE_ADC_CFG` between them), each a few hundred µs to 2 ms, after a ≈0.5 ms settle. Estimate: about 4–5 ms per measurement, about 0.9 s per 16-electrode frame.
+    4. Discarding the first samples after `ADC_CONV_EN` (14 there) is worth checking on our raw captures.
+  - **For V4:** its mux supply and coupling-cap changes fit both our open clipping question (step 3) and the current leaking through the voltage path that we measured.
+- **5 Dec 2026: step 5 (TIA once per drive pair) tried and dropped; 1 ms TIA window tried, board went silent.**
+  - Settling after a voltage-pair-only switch (raw, w=0, measurements 190/185/181 after 191): the first 0.4 ms is 10–39 % off; after that AN_A is steady within block noise (≤1 %).
+  - **fw 2.2.0** (`bench/hex/fw2.2.0-tiacache.hex`, not committed): new `seq_afe_fast_meas_vonly` (1 ms settle + AN_A DFT). The TIA result was reused while the drive pair stayed the same. Frame **3.10 s**. Interleaved against 2.1.0 (`bench/fw2.*-ilv_20261205_113*`): position 0 of each block matches (1.005), but positions 1–11 are off by −38 % to +43 %, with a different pattern in each block.
+  - **Cause: on V3, the drive current depends on which voltage pair is connected.** Raw TIA captures, all with drive pair (30,14): 2390 (V 2,0), 2444 (6,4), 2670 (10,8), 2860 (12,10), 2985 (20,18), 2586 (26,24), 2504 (28,26) codes. The 2.2.0 errors match those ratios exactly (e.g. 185: 2860/2390 = 1.197, frame 1.203). Part of the drive current returns through the voltage electrodes and the in-amp input network, so 4-wire isolation is incomplete. **This affects V4 design too:** the voltage inputs should not draw current (buffering, input bias network).
+  - So the TIA must be measured for every measurement. It settles within 0.5–0.7 % in the first 0.2 ms after either kind of switch (raw, measurements 185 and 0), and its noise is 0.04 % even over 1 ms.
+  - **fw 2.2.1** (`bench/hex/fw2.2.1.hex`): 2.1.0 with the TIA DFT window changed from 13 ms to 1 ms (`0x00003E80`, 25 periods). Flashing reported success, but the board then sent nothing: no frames, no reply to `v`. `spectra_flash.py` got no answer from the app (`u`) or the bootloader. Either the app hangs (perhaps in the first `adi_AFE_RunSequence`), or the board lost power at the same moment. Not yet diagnosed.
+  - Recovery (V3): see the 5 Dec recovery entry above. With no battery, the serial route can't work; use the J-Link.
 - **5 Dec 2026: first use of raw capture for timing (steps 4 and 6, measurement 5, saline).**
   - Added `tools/raw_plot.py`. It turns raw CSVs into one HTML page with no dependencies: waveform, 25 kHz amplitude in 5-period blocks (settling), spectrum, and a table that simulates shorter DFT windows on the same data. Page: `bench/raw/raw_plot_i5.html`.
   - Captures: `settle_i5_v`/`settle_i5_i` (w=0, right after the switch from measurement 191, so the drive pair changes too) and 6 × `win_i5_v` (w=1000 µs), all n=2048 (12.8 ms).

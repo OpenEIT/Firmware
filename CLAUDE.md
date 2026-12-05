@@ -25,6 +25,7 @@ python tools\bench_frames.py compare fw2.0.0 fw2.0.1
 python tools\bench_frames.py interleave fw2.0.0=bench\hex\fw2.0.0.hex fw2.0.1=bench\hex\fw2.0.1.hex --rounds 2 --frames 10
 ```
 - Value checks: use `interleave` (A B B A flashing, pooled ratio against the same-image run-to-run change). Values step by up to 12 % between separate runs while the saline settles, so a single before/after `compare` can mislead. Copy each built `gcc/build_app/openeit.hex` into `bench/hex/<version>.hex`.
+- fw 2.3.0+ imaging settings change at run time with `m` (block lengths and waits; see `meas_config` in `Spectra.c`). To compare two settings without reflashing: `interleave v640="m v=640" v320="m v=320"`. `m p=1` prints a `#PROF` line per frame with the time per phase.
 - To build an older version for comparison, use `git stash`, then build and upload, then `git stash pop`.
 - Bump `FW_VERSION` in `Source/version.h` for every firmware change that gets flashed and measured.
 - The board boots into mode `d` (16 electrodes, 192 values per frame).

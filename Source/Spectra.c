@@ -142,7 +142,7 @@ static inline uint32_t meas_x_code(uint32_t mv) {
 
 /* Frame profile ('m p=1'): CPU cycles (16 MHz) per phase, summed over a frame */
 /* and printed after it as one '#PROF' line. Uses the DWT cycle counter.       */
-enum { PROF_MUX, PROF_SEQ, PROF_DFT_I, PROF_DFT_V, PROF_CALC, PROF_PRINT, PROF_N };
+enum { PROF_PINS, PROF_MUX, PROF_SEQ, PROF_DFT_I, PROF_DFT_V, PROF_CALC, PROF_PRINT, PROF_N };
 static _Bool    meas_prof;
 static _Bool    meas_quiet;     /* 'm q=1': frames print no values, for timing tests (fw 2.6.0) */
 
@@ -233,7 +233,7 @@ static void             raw_capture             (int16_t mode, const char *args)
 static void             meas_config             (const char *args);
 typedef struct { uint32_t i0, v0, total; } meas_layout_t;
 static _Bool            meas_run                (uint16_t *buf, meas_layout_t *lay);
-static _Bool            meas_finish             (void);
+static _Bool            meas_finish             (const int16_t *next, _Bool *switched);
 static float            meas_power              (const uint16_t *x, uint32_t n);
 static float            meas_power_win          (const uint16_t *x, uint32_t n, const int16_t *w,
                                                  const meas_wconst_t *c, _Bool detrend);
@@ -1036,6 +1036,7 @@ void multiplex_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq,uin
       PRINT("magnitudes: ");
     }
     set_electrodes(electrode_entry(n_el, 0));   /* A+, A-, V+, V- onto the four ADG732 muxes */
+    prof_mark(PROF_PINS);
     _Bool started = meas_run(bufs[0], &lay);
     prof_mark(PROF_MUX);
 
@@ -1043,11 +1044,18 @@ void multiplex_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq,uin
       float     pow_i = 0.0f, pow_v = 0.0f;
       fixed32_t result;
 
-      _Bool done = started && meas_finish();      /* measurement econf is in bufs[econf & 1] */
+      /* the next measurement's electrodes go on as soon as this one's last  */
+      /* sample is in (during its spare samples), see meas_finish           */
+      const int16_t *next     = (econf + 1 < numberofmeasures) ? electrode_entry(n_el, econf + 1) : NULL;
+      _Bool          switched = false;
+      _Bool done = started && meas_finish(next, &switched);   /* measurement econf is in bufs[econf & 1] */
       prof_mark(PROF_SEQ);
 
-      if (econf + 1 < numberofmeasures) {         /* start the next one right away */
-        set_electrodes(electrode_entry(n_el, econf + 1));
+      if (next) {                                 /* start the next one right away */
+        if (!switched) {
+          set_electrodes(next);
+        }
+        prof_mark(PROF_PINS);
         started = meas_run(bufs[(econf + 1) & 1], &lay);
         prof_mark(PROF_MUX);
       }
@@ -1093,8 +1101,8 @@ void multiplex_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq,uin
       char line[160];
       /* seqwait: waiting for a measurement to finish (the AFE is the limit);  */
       /* the other phases overlap the next measurement's conversion          */
-      sprintf(line, "#PROF n=%lu mux=%lu seqwait=%lu dfti=%lu dftv=%lu calc=%lu print=%lu total=%lu period=%lu us\r\n",
-              (unsigned long)numberofmeasures,
+      sprintf(line, "#PROF n=%lu pins=%lu mux=%lu seqwait=%lu dfti=%lu dftv=%lu calc=%lu print=%lu total=%lu period=%lu us\r\n",
+              (unsigned long)numberofmeasures, (unsigned long)(prof_cyc[PROF_PINS] / 16),
               (unsigned long)(prof_cyc[PROF_MUX]   / 16), (unsigned long)(prof_cyc[PROF_SEQ]   / 16),
               (unsigned long)(prof_cyc[PROF_DFT_I] / 16),
               (unsigned long)(prof_cyc[PROF_DFT_V] / 16), (unsigned long)(prof_cyc[PROF_CALC]  / 16),
@@ -1700,29 +1708,53 @@ static const int16_t *electrode_entry(uint32_t n_el, uint32_t index) {
 
     The electrode tables are written as A+,A-,V+,V- and mapped here so that
     the table matches the multiplexer assignment, i.e. A+ -> A+ etc.
+
+    The 20 address pins sit on ports 1, 2 and 3. They are gathered into one
+    set mask and one clear mask per port and written straight to GPSET and
+    GPCLR (fw 2.7.3), instead of 20 driver calls. Pin k of a mux's
+    configuration (A4 first) takes bit 4-k of the electrode number, which is
+    what truth_table[] holds. The masks for every mux and electrode number
+    are worked out once into mux_mask (1.5 KB in RAM1), so a switch is 24
+    loads and six stores.
 *****************************************************************************/
-static void set_electrodes(const int16_t *e) {
-    const int16_t *mx1_assignment = truth_table[e[1]];  // A- ->
-    const int16_t *mx2_assignment = truth_table[e[3]];  // V- ->
-    const int16_t *mx3_assignment = truth_table[e[0]];  // A+ ->
-    const int16_t *mx4_assignment = truth_table[e[2]];  // V+ ->
+/* [mux A+,A-,V+,V-][electrode 0-31][set1, clr1, set2, clr2, set3, clr3] */
+static uint16_t mux_mask[4][32][6] __attribute__((section(".volatile_ram"), aligned(4)));
+static _Bool    mux_mask_ok;
 
-    // A4 A3 A2 A1 A0
-    for (int i = 0; i < 5; i++) {
-        PinMap m1_portpin = m1_configuration[i];
-        PinMap m2_portpin = m2_configuration[i];
-        PinMap m3_portpin = m3_configuration[i];
-        PinMap m4_portpin = m4_configuration[i];
-
-        if (mx1_assignment[i] > 0) adi_GPIO_SetHigh(m1_portpin.Port, m1_portpin.Pins);
-        else                       adi_GPIO_SetLow (m1_portpin.Port, m1_portpin.Pins);
-        if (mx2_assignment[i] > 0) adi_GPIO_SetHigh(m2_portpin.Port, m2_portpin.Pins);
-        else                       adi_GPIO_SetLow (m2_portpin.Port, m2_portpin.Pins);
-        if (mx3_assignment[i] > 0) adi_GPIO_SetHigh(m3_portpin.Port, m3_portpin.Pins);
-        else                       adi_GPIO_SetLow (m3_portpin.Port, m3_portpin.Pins);
-        if (mx4_assignment[i] > 0) adi_GPIO_SetHigh(m4_portpin.Port, m4_portpin.Pins);
-        else                       adi_GPIO_SetLow (m4_portpin.Port, m4_portpin.Pins);
+static void mux_mask_build(void) {
+    static const PinMap *const cfg[4] = {
+        m3_configuration,   /* A+, U1 */
+        m1_configuration,   /* A-, U4 */
+        m4_configuration,   /* V+, U5 */
+        m2_configuration,   /* V-, U2 */
+    };
+    for (uint32_t r = 0; r < 4; r++) {
+        for (uint32_t el = 0; el < 32; el++) {
+            uint16_t *m = mux_mask[r][el];
+            for (int q = 0; q < 6; q++) m[q] = 0;
+            for (int k = 0; k < 5; k++) {
+                const PinMap pm   = cfg[r][k];
+                const int    port = (pm.Port == ADI_GPIO_PORT_1) ? 0 : (pm.Port == ADI_GPIO_PORT_2) ? 2 : 4;
+                const int    high = (el >> (4 - k)) & 1u;
+                m[port + (high ? 0 : 1)] |= (uint16_t)pm.Pins;
+            }
+        }
     }
+    mux_mask_ok = true;
+}
+
+static void set_electrodes(const int16_t *e) {
+    if (!mux_mask_ok) {
+        mux_mask_build();
+    }
+    const uint16_t *a = mux_mask[0][e[0] & 31], *b = mux_mask[1][e[1] & 31];
+    const uint16_t *c = mux_mask[2][e[2] & 31], *d = mux_mask[3][e[3] & 31];
+    pADI_GPIO1->GPSET = a[0] | b[0] | c[0] | d[0];
+    pADI_GPIO1->GPCLR = a[1] | b[1] | c[1] | d[1];
+    pADI_GPIO2->GPSET = a[2] | b[2] | c[2] | d[2];
+    pADI_GPIO2->GPCLR = a[3] | b[3] | c[3] | d[3];
+    pADI_GPIO3->GPSET = a[4] | b[4] | c[4] | d[4];
+    pADI_GPIO3->GPCLR = a[5] | b[5] | c[5] | d[5];
 }
 
 /* Raw capture sequence: the imaging measurement's settings, with the DFT off */
@@ -1979,13 +2011,22 @@ static _Bool meas_run(uint16_t *buf, meas_layout_t *lay) {
     Wait for a measurement started by meas_run in non-blocking mode, then stop
     the sequencer and check the CRC and command count, as adi_AFE_RunSequence
     does in blocking mode. Gives up after 200 ms.
+
+    If next is given, the muxes switch to those electrodes as soon as the DMA
+    has the last sample this measurement needs (fw 2.7.3): the rest of the
+    sequence only converts the e spare samples, so the switch costs no time.
+    *switched tells the caller whether that happened.
 *****************************************************************************/
-static _Bool meas_finish(void) {
+static _Bool meas_finish(const int16_t *next, _Bool *switched) {
     const uint32_t t0  = DWT->CYCCNT;
     bool_t         dma = false, fin = false;
 
     while (!(dma && fin)) {
         adi_AFE_GetRxDmaComplete(hDevice, &dma);
+        if (dma && next && !*switched) {
+            set_electrodes(next);
+            *switched = true;
+        }
         adi_AFE_GetSeqFinished(hDevice, &fin);
         if (DWT->CYCCNT - t0 > 16000000 / 5) {
             adi_AFE_SeqAbort(hDevice);
@@ -2163,7 +2204,8 @@ static void fmt_value(char *out, fixed32_t v) {
     w   DFT window: 0 rectangular, 1 Hann, 2 Hann after removing
         each block's straight-line baseline (fw 2.4.0; default from 2.4.1)
     p   1: after each frame, print '#PROF ...', the microseconds spent per
-        phase (mux, sequences, DFTs, calculation, printing) and in total
+        phase (pins: mux address writes outside a sequence; mux: sequence
+        start; seqwait; DFTs; calculation; printing) and in total
     k   samples dropped after the ADC starts (default 8)
     g   TIA samples converted after the TIA block, before the switch (default 4)
     j   samples dropped after the TIA -> AN_A switch (default 8)

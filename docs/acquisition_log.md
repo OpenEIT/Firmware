@@ -1,6 +1,6 @@
 # Spectra firmware acquisition speed-up: running log
 
-**Goal:** faster imaging frames on the ADuCM350 Spectra with firmware changes alone. A 16-electrode frame took 7.78 s with fw 2.0.0; fw 2.7.2 takes 0.37 s with 0.15 % noise at its power-up defaults, past the target of about 0.7 s. Reconstruction in the dashboard takes milliseconds, so acquisition is the bottleneck.
+**Goal:** faster imaging frames on the ADuCM350 Spectra with firmware changes alone. A 16-electrode frame took 7.78 s with fw 2.0.0; fw 2.7.3 takes 0.36 s with 0.15 % noise at its power-up defaults, past the target of about 0.7 s. Reconstruction in the dashboard takes milliseconds, so acquisition is the bottleneck.
 **Plan and background:** the private Claude Doc "Spectra: faster EIT acquisition and raw signal capture" (Jean has the link), summarised below.
 **Bench tool:** `tools/bench_frames.py`. Run it from the repo root with the dashboard closed and the board in mode d.
 - `record --label <fw> --frames 20` writes `bench/<label>_<date>.csv`.
@@ -26,6 +26,7 @@
 | 7c. Trim the dead time: settle wait, skips, guard, spare samples | 2.5.1 | **Done.** Power-up defaults s=0 a=0 k=8 g=4 j=8 e=8, all settable with `m` | **0.64 s** | 1.15x faster than 2.4.1; values +0.01 %, noise unchanged. Next limit: the CPU, ~0.56 s per frame with w=2 |
 | 7d. More signal per sample: drive amplitude | 2.6.1 | **Done.** `m x=` (50–800 mV). Power-up defaults since 2.6.1: x=800 v=288 | **0.49 s** | Noise 0.165 → 0.14 %, values unchanged. Drive current 34 % higher, not yet measured in amperes |
 | 7e. Faster windowed DFT (combined window×cos tables, float baseline step) | 2.7.0 | **Done.** CPU per frame 0.48 → 0.21 s; values within 0.009 % offline. 2.7.1: default v=192 | **0.37 s** (AFE-limited) at 0.15 % noise | Frees the CPU for shorter windows and per-measurement window lengths |
+| 7g. Faster mux switching (precomputed GPSET/GPCLR masks, switch during the spare samples) | 2.7.3 | **Done.** Values unchanged (+0.85 %, within the reboot step) | **0.364 s** (board) | −2 %. Sequence start (12 ms per frame) is the next overhead |
 | 7f. Voltage window length per measurement | (offline) | **Tested offline, not built.** Noise is additive and even across channels; −1.8 % total variance for the default (absolute) images | — | Only helps normalised reconstruction: 0.37 → 0.27 s at the same 90th-percentile relative noise, median 0.15 → 0.27 % |
 | 8. In-amp gain (RG) from raw captures | hardware (2.7.2 adds `r el=`, `r adc=`) | **Measured.** AD8226 at G=1.494 (RG 100 kΩ, likely R3). Voltage peak about 3000 of ±32768 codes. The ADC is 25–45 % of the voltage noise power | — | R3 = 7.15 kΩ (G 7.9) on V4: noise about 10–25 % lower, not 4x. Same-electrode test shows an unexplained 25 kHz signal |
 
@@ -76,6 +77,12 @@ Before ordering, confirm on V3 with a scope: the mux drain swing (clipping), AN_
 
 ## Log
 
+- **5 Dec 2026: fw 2.7.3, faster mux switching. 0.371 → 0.364 s per frame (−2 %, board `period=`); values unchanged.**
+  - **Where the gap between measurements goes** (`m p=1`, new `pins=` field): at 2.7.2 the 22.8 ms "mux" phase per frame was 11.5 ms of address-pin writes and 12 ms of sequence start (the Analog Devices driver loading the 11 commands by DMA and waiting for its interrupt). The 20 driver calls weren't the slow part; the file is built for size (`-Os`), so the per-pin loop was.
+  - **Change:** the address masks for every mux and electrode number are worked out once (`mux_mask`, 1.5 KB in RAM1), so a switch is six register writes (GPSET/GPCLR on ports 1–3). The next measurement's electrodes go on as soon as the DMA has the current one's last needed sample, during its 8 spare samples, so the switch is off the critical path and the new electrodes get a little more settling than before. Offline check: the masks drive every pin exactly as the old code for all 32 electrode numbers on all four muxes.
+  - **Board profile per frame:** pins 11.5 → 1.6 ms (now only the table lookup outside the sequence), sequence start unchanged at 12 ms, `period=` 370.6–371.2 ms on 2.7.2 → 363.5 ms.
+  - **Values:** interleaved A B B A against 2.7.2 on saline, 2 × 20 frames: median ratio 1.0085 (10th–90th percentile 1.0077–1.0095), within the same-image change of 0.99 % from reboot to reboot; the tight spread is a uniform gain step, not electrodes in the wrong place. Noise 0.15–0.16 % on both. Files `fw2.7.2_20261205_1647*`/`1648*`, `fw2.7.3_20261205_1647*`/`1648*`; image `bench/hex/fw2.7.3.hex`.
+  - **What's left between measurements:** about 118 µs each beyond the samples: 65 µs sequence start, the rest sequencer start-up, stop and check. Cutting the start would mean loading the command FIFO without the driver's DMA and interrupt; about 3 % of the frame at most.
 - **5 Dec 2026: the same-electrode signal, chased with firmware only. The voltage path on V3 is not a clean difference measurement: it picks up the drive and loads the phantom. That front end, not the ADC, is the main noise and error source.**
   - **New `tools/same_el.py`:** runs `r el=... ch=b` (one imaging measurement on chosen electrodes) and reports the 25 kHz phasors of the drive current (TIA) and the voltage (AN_A), with the voltage's phase against the current. Saline, fw 2.7.2.
   - **Both in-amp inputs on one electrode** (drive 0,16 unless noted):

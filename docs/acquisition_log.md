@@ -1,6 +1,6 @@
 # Spectra firmware acquisition speed-up: running log
 
-**Goal:** faster imaging frames on the ADuCM350 Spectra with firmware changes alone. A 16-electrode frame took 7.78 s with fw 2.0.0; fw 2.7.3 takes 0.36 s with 0.15 % noise at its power-up defaults, past the target of about 0.7 s. Reconstruction in the dashboard takes milliseconds, so acquisition is the bottleneck.
+**Goal:** faster imaging frames on the ADuCM350 Spectra with firmware changes alone. A 16-electrode frame took 7.78 s with fw 2.0.0; fw 2.7.4 takes 0.36 s with 0.15 % noise at its power-up defaults, past the target of about 0.7 s. Reconstruction in the dashboard takes milliseconds, so acquisition is the bottleneck.
 **Plan and background:** the private Claude Doc "Spectra: faster EIT acquisition and raw signal capture" (Jean has the link), summarised below.
 **Bench tool:** `tools/bench_frames.py`. Run it from the repo root with the dashboard closed and the board in mode d.
 - `record --label <fw> --frames 20` writes `bench/<label>_<date>.csv`.
@@ -17,7 +17,7 @@
 | 0. Baseline | 2.0.0 | Timing recorded 5 Dec 2026 (FPC unplugged) | **7.78 s** (est. 7.6) | 40.5 ms per measurement |
 | 1. Remove the 13 ms dead wait; keep WAVEGEN on | 2.0.1 | **Done.** On the board. Interleaved saline check: values match 2.0.0 (+0.12 %, within the 0.6 % run-to-run change) | **5.36 s** (est. 5.1) | 1.45x faster, 27.9 ms per measurement. Noise unchanged |
 | 2. Line parser + `r` raw capture + dashboard Raw panel | 2.1.0 | Firmware and `bench_frames.py raw` done and on the board; imaging unchanged (+0.09 %). Dashboard Raw panel not started | 5.35 s | AN_A shows a ~61 kHz tone besides 25 kHz (see log) |
-| 3. Check mux clipping on V3 (P1–P4 removed, saline, scope) | 2.7.2 tests | Firmware-side evidence (5 Dec): the voltage path picks up the drive and changes the drive current up to 3x by mux position. Scope check still to do | | See the V4 note |
+| 3. Check mux clipping on V3 (P1–P4 removed, saline, scope) | 2.7.4 tests | **No clipping on saline at 800 mV** (values identical from 100 to 800 mV) and no memory between measurements. The voltage path still loads the drive while connected | | Scope checks on V3 next (in the private hardware notes) |
 | 4. Measure settling after a mux switch (raw capture) | 2.1.0 | **Done** with raw captures (see log) | | TIA within 0.1 % after 0.2 ms; AN_A 25 kHz amplitude within 0.6 % after 0.2 ms (the longer "settling" first logged was the 61 kHz beat, see log) |
 | 5. TIA once per drive pair | 2.2.0 | **Dropped: invalid on V3.** The drive current changes by up to 25 % with the voltage pair (see log). Replaced by a 1 ms TIA window (2.2.1), which **hung the board** (recovered to 2.1.0 with the J-Link) | 3.10 s (2.2.0) | 2.2.0 values off by −38 % to +43 % |
 | 6. Raw ADC + on-chip DFT (replaces the hardware DFT for imaging) | 2.3.0 | **Done.** On the board. Interleaved saline check: values match 2.1.0 (−0.15 %, 10th–90th percentile 0.995–1.003). Block lengths and waits set at run time with `m` | **1.81 s** (TIA 1 ms, AN_A 4 ms); 1.33 s with AN_A 2 ms | 2.95x faster than 2.1.0. Frame-to-frame noise 0.25 % (was 0.11 %) |
@@ -28,7 +28,7 @@
 | 7e. Faster windowed DFT (combined window×cos tables, float baseline step) | 2.7.0 | **Done.** CPU per frame 0.48 → 0.21 s; values within 0.009 % offline. 2.7.1: default v=192 | **0.37 s** (AFE-limited) at 0.15 % noise | Frees the CPU for shorter windows and per-measurement window lengths |
 | 7g. Faster mux switching (precomputed GPSET/GPCLR masks, switch during the spare samples) | 2.7.3 | **Done.** Values unchanged (+0.85 %, within the reboot step) | **0.364 s** (board) | −2 %. Sequence start (12 ms per frame) is the next overhead |
 | 7f. Voltage window length per measurement | (offline) | **Tested offline, not built.** Noise is additive and even across channels; −1.8 % total variance for the default (absolute) images | — | Only helps normalised reconstruction: 0.37 → 0.27 s at the same 90th-percentile relative noise, median 0.15 → 0.27 % |
-| 8. In-amp gain (RG) from raw captures | hardware (2.7.2 adds `r el=`, `r adc=`) | **Measured.** AD8226 at G=1.494 (RG 100 kΩ, likely R3). Voltage peak about 3000 of ±32768 codes. The ADC is 25–45 % of the voltage noise power | — | R3 = 7.15 kΩ (G 7.9) on V4: noise about 10–25 % lower, not 4x. Same-electrode test shows an unexplained 25 kHz signal |
+| 8. In-amp gain (RG) from raw captures | hardware (2.7.2 adds `r el=`, `r adc=`) | **Measured.** AD8226 at G=1.494 (RG 100 kΩ, likely R3). Voltage peak about 3000 of ±32768 codes. The ADC is 25–45 % of the voltage noise power | — | RG 7.15 kΩ (G 7.9): noise about 10–25 % lower, not 4x. Same-electrode test shows an unexplained 25 kHz signal |
 
 Per-measurement overhead beyond the ADC samples and waits: about 1.9 ms in 2.3.0, about 0.2 ms in 2.3.2 (sequence start-up and mux pins; the DFT, calculation and printing overlap the next measurement). Frame time is now set by `m`: roughly 192 × (s + (k + i + g + a + j + v + e) × 6.25 µs + 0.15 ms), as long as the CPU keeps up (about 2.9 ms per measurement with w=2 at i=64 v=416). The noise trade-off is the open choice: AN_A 4 ms gives 0.26 % frame-to-frame noise, 2 ms gives 0.42 %.
 
@@ -52,31 +52,43 @@ Sequences are run with `adi_AFE_EnableSoftwareCRC(hDevice, true)`, so the header
 ## To do (outside the firmware steps)
 
 - [ ] **Known-load phantom PCB.** Plugs into the 32-way FPC like an electrode array and carries a fixed resistor network, for example a ring of 32 equal resistors plus a switchable "target" resistor. It gives repeatable values for before/after checks and known answers for the reconstruction. A candidate for the V4 order; it could share the breakout adapter's footprint. It would also settle the step 1 question of which firmware reads the true value.
-- [ ] Confirm the V3 mux clipping question (step 3) before ordering V4.
-- [ ] In-amp gain (step 8): confirm R3 is RG on the V4 drawing and fit 7.15 kΩ; set `INST_AMP_GAIN` to match. Expect 10–25 % less noise.
-- [ ] Scope on V3: mux drain swing (clipping), AN_A with R30 removed (61 kHz tone), in-amp inputs during `r el=0,16,8,8`. Firmware tests (5 Dec) point to the front end; the scope separates the causes.
+- [ ] V4 order: see the private hardware notes. Firmware: a build option for `INST_AMP_GAIN` 7.909 for boards with RG 7.15 kΩ (V3 stays 1.494).
+- [ ] First V4 board: run the bring-up checks in the private hardware notes.
+- [ ] **Scope on V3 before designing B1** (Jean): the six checks in the private hardware notes. They locate where the same-electrode pickup and the sense-lead loading come from, and cover the ~61 kHz tone. Clipping and memory are already ruled out on saline (5 Dec, fw 2.7.4).
 - [ ] Value checks between firmware images: each reflash steps values by up to ~1 % (boot-time AFE calibration). Use more A B B A rounds, or compare settings on one image.
 - [ ] `bench_frames.py` frame time: use the board's `#PROF period=` when available; the host average still reads up to ~0.05 s high over 20 frames.
 - [ ] Measure the drive current in amperes (scope across a known resistor) at x=599 and x=800. 800 mV is the default since fw 2.6.1.
 
-## Hardware note for V4 (not ordered yet as of 5 Dec 2026)
+## Hardware notes for V4
 
-V3, and V4 as drawn, run the ADG732 muxes from a single 3.3 V supply (VDD = VCC_ANA, VSS = GND). With P1–P4 removed, the mux side of the 47 nF DC-blocking caps has no DC reference, so AC swings below 0 V may clip. A modified board seen elsewhere used ±2.5 V mux supplies for this reason. It also used per-electrode DC-blocking caps, a balanced current source (LT1994) and a higher-gain in-amp option. Confirm on V3 (step 3) before ordering V4; if confirmed, change the V4 mux supply first.
-
-**In-amp gain resistor: change R3 from 100 kΩ to 7.15 kΩ (E96, 0.1 %).** R3 is the AD8226 gain resistor on V3 (gain = 1 + 49.4 kΩ/RG); check the designator on V4. Today's 100 kΩ gives gain 1.494, and the largest voltage signal on the saline phantom at 800 mV drive peaks at about 3000 of ±32768 ADC codes (25 kHz plus its DC offset and the ~61 kHz tone; step 8 in the log). That is about 2000 codes per unit of gain. 7.15 kΩ gives gain 7.91 and a peak near 15900 codes, half the ADC range. For more margin, 8.25 kΩ gives gain 6.99 and a peak near 14000 codes.
-- Assumes the ADC's whole code range is usable and the saline phantom's signal levels; check the datasheet input range, and the largest signal on a body, before ordering.
-- Firmware: set `INST_AMP_GAIN` in `Source/modes.h` (and `ImpedanceMeasurement_4WireBioIsolated.c`) to the new gain, e.g. 7.909, so the values keep their scale.
-- Expected effect (step 8, fw 2.7.2 noise sources): the ADC is only 25–45 % of the voltage noise power, so the frame noise drops about 10–25 %, not in proportion to the gain. Most of the noise enters before the ADC.
-
-**Voltage front end (bigger than the gain, from the 5 Dec same-electrode tests):** on V3 the voltage inputs pick up the drive (about 0.22 × the drive current with both inputs on one electrode), swapping V+ and V− changes the reading's size, and where the voltage muxes sit changes the drive current by up to 3x. Suggested for V4, in order:
-1. ±2.5 V mux supplies, or a DC reference on every mux node, so nothing floats or clips (the existing note above).
-2. A high-impedance buffer (or the in-amp itself) right at each voltage mux output, with no series 4.99 kΩ + 47 nF in front of it, so measuring a voltage draws no drive current. Keep patient-safety DC blocking on the electrode side (per-electrode caps), as the modified board seen elsewhere did.
-3. Choose one use for AN_A: the in-amp output alone (no C30 0.1 µF, no thermistor divider on the same node). A 0.1 µF load on the AD8226 output may be the source of the ~61 kHz tone.
-4. Then the gain resistor above.
-Before ordering, confirm on V3 with a scope: the mux drain swing (clipping), AN_A with R30 removed (61 kHz tone), and the same-electrode test (`python tools/same_el.py`).
+**This repository is public. Keep V4 design details out of it** (designators, nets, parts, placement, the change list). They live in the private `EE_Spectra_V4` repository, `docs/v3_findings_and_v4_changes.md` (locally `../EE_Spectra_V4/`). Here, write only V3 test results and firmware, and point there for the rest.
 
 ## Log
 
+- **5 Dec 2026: V4 hardware notes kept private.** The V4 change list based on these V3 tests, and the V3 scope checks to run before the voltage front-end rework, are in the private hardware repository. V4 details were removed from this public repository.
+- **5 Dec 2026: three front-end checks without a scope (fw 2.7.4). No clipping and no memory effect on saline at 800 mV; the ~61 kHz tone is made in the in-amp output stage. **
+  - **fw 2.7.4:** `r pre=A+,A-,V+,V- pw=<us>` holds other electrodes for pw µs (default 2000) just before the capture. Imaging unchanged. New `tools/front_end_tests.py` with the three tests. Image `bench/hex/fw2.7.4.hex`.
+  - **1. Clipping (linearity):** frames at x=800, 100, 200, 400, 800 mV with v=576, 15 each (`bench/lin_x*_20261205_1707*`–`1708*`). Each value is |V|/|I|, so it shouldn't depend on the drive. Against x=800 (drift between the two x=800 runs: median 1.0001, 10th–90th percentile 0.998–1.002):
+
+    | Drive | Median | 10th–90th | Channels off by >1 % and >4 standard errors |
+    | --- | --- | --- | --- |
+    | 100 mV | 0.9999 | 0.995–1.004 | 0 |
+    | 200 mV | 1.0000 | 0.998–1.002 | 0 |
+    | 400 mV | 1.0001 | 0.999–1.001 | 0 |
+
+    No channel clips or bends at 800 mV on saline. The step 3 worry (single-supply muxes, nothing setting the DC level) isn't showing up here; skin contact potentials could still push it, so V4 should still fix the DC level, but it's no longer the top item.
+  - **2. Memory (history):** one measurement right after the muxes held other electrodes for 2 ms, 4 repeats each. Target 0,16,14,12 (strong): V/I within −0.22 to +0.13 % of the same-electrode control (repeat spread 0.26 %); target 0,16,8,6 (weak): within ±1.8 % (repeat spread 3.2 %, standard error 1.6 %). Drive current within 0.07 % in every case. So nothing holds charge from one measurement to the next. The drive-current changes seen before (770–3843 codes for one drive pair) follow where the voltage muxes are *now*: the voltage path loads or couples into the drive while connected.
+  - **3. The ~61 kHz tone:** raw AN_A, 2048 samples, 3 repeats each:
+
+    | AN_A input | 25 kHz (codes) | Tone (codes) | Tone frequency |
+    | --- | --- | --- | --- |
+    | Both in-amp inputs on the driven A+ electrode, x=800 | 0.8 | 227 | 60.60 kHz |
+    | Same, x=50 | 0.1 | 226 | 60.60 kHz |
+    | Pair 8,6, x=800 / x=50 | 72.3 / 4.6 | 224 / 224 | 60.3–60.4 kHz |
+    | Both inputs on electrode 8, x=800 | 863 | 228 | 60.7 kHz |
+    | ADC alone (`adc=0x21C`) | 0.1 | 0.1 | — |
+
+    The tone doesn't change with the drive (16x apart) or with what the in-amp inputs see, and the ADC alone doesn't have it. It is made between the in-amp and the ADC: the in-amp oscillating or picking it up at its output or REF pin. Candidates on V3: C30 (0.1 µF) straight on the AD8226 output, the REF pin driven from VBIAS (with C10 0.47 µF), and the thermistor divider on the same node. It is 3x the weakest signals; the Hann window keeps it out of the values, but it costs headroom and may add noise. It could also be a higher frequency (e.g. 99.4 or 220.6 kHz) folded down by the 160 kSPS sampling: the scope will tell.
 - **5 Dec 2026: fw 2.7.3, faster mux switching. 0.371 → 0.364 s per frame (−2 %, board `period=`); values unchanged.**
   - **Where the gap between measurements goes** (`m p=1`, new `pins=` field): at 2.7.2 the 22.8 ms "mux" phase per frame was 11.5 ms of address-pin writes and 12 ms of sequence start (the Analog Devices driver loading the 11 commands by DMA and waiting for its interrupt). The 20 driver calls weren't the slow part; the file is built for size (`-Os`), so the per-pin loop was.
   - **Change:** the address masks for every mux and electrode number are worked out once (`mux_mask`, 1.5 KB in RAM1), so a switch is six register writes (GPSET/GPCLR on ports 1–3). The next measurement's electrodes go on as soon as the DMA has the current one's last needed sample, during its 8 spare samples, so the switch is off the critical path and the new electrodes get a little more settling than before. Offline check: the masks drive every pin exactly as the old code for all 32 electrode numbers on all four muxes.

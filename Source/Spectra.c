@@ -1774,10 +1774,27 @@ static uint32_t seq_raw[] = {
     0x82000002,   /* AFE_SEQ_CFG: SEQ_EN = 0                                                */
 };
 
+/* Four electrode numbers 0-31, "a,b,c,d", for r el= and pre=. Advances *pp. */
+static _Bool parse_el4(const char **pp, int16_t *out) {
+    const char *p = *pp;
+    for (int q = 0; q < 4; q++) {
+        char         *end;
+        unsigned long v = strtoul(p, &end, 10);
+        if (end == p || v > 31 || (q < 3 && *end != ',')) {
+            return false;
+        }
+        out[q] = (int16_t)v;
+        p = (q < 3) ? end + 1 : end;
+    }
+    *pp = p;
+    return true;
+}
+
 /******************************************************************************
     'r': raw ADC capture, in the imaging modes c, d and e.
 
         r [i=<index>] [ch=v|i|b] [n=<samples>] [w=<us>] [el=A+,A-,V+,V-] [adc=<cfg>]
+          [pre=A+,A-,V+,V-] [pw=<us>]
 
     i   measurement index in the mode's electrode table (default 0)
     el  electrodes 0-31 in place of entry i, e.g. el=0,16,14,14 puts both
@@ -1786,6 +1803,9 @@ static uint32_t seq_raw[] = {
         (bits 0-4) and GAIN_OFFS_SEL (bits 8-9), decimal or 0x hex. 0x21C is
         the AUX path's offset-calibration input (shorted), the ADC's own
         noise; 0x208 is AN_A. Overrides ch (not with ch=b).
+    pre electrodes to hold for pw microseconds (default 2000, at most 1 s)
+        just before switching to the capture's own (fw 2.7.4): tests whether
+        a reading depends on where the muxes were before
     ch  v: AN_A, the voltage pair after the in-amp (default)
         i: TIA, the drive current
     n   number of samples at 160 kSPS, 1 to 2048 (default 1024)
@@ -1802,9 +1822,9 @@ static uint32_t seq_raw[] = {
 static void raw_capture(int16_t mode, const char *args) {
     static const char letters[] = "?abcdefg";
     uint32_t    n_el  = (mode == 3) ? 8 : (mode == 4) ? 16 : (mode == 5) ? 32 : 0;
-    uint32_t    index = 0, n = 1024, w = 0, adc = 0;
-    _Bool       tia   = false, both = false, own_el = false;
-    int16_t     el[4];
+    uint32_t    index = 0, n = 1024, w = 0, adc = 0, pw = 2000;
+    _Bool       tia   = false, both = false, own_el = false, own_pre = false;
+    int16_t     el[4], pre[4];
     char        line[TX_CHUNK + 16];
     const char *p = args;
 
@@ -1828,18 +1848,22 @@ static void raw_capture(int16_t mode, const char *args) {
             p += 4;
             continue;
         }
-        if (p[0] == 'e' && p[1] == 'l' && p[2] == '=') {
-            p += 3;
-            for (int q = 0; q < 4; q++) {
-                unsigned long v = strtoul(p, &end, 10);
-                if (end == p || v > 31 || (q < 3 && *end != ',')) {
-                    PRINT("#ERR raw el is four electrodes 0-31: el=A+,A-,V+,V-\r\n");
-                    return;
-                }
-                el[q] = (int16_t)v;
-                p = (q < 3) ? end + 1 : end;
+        if ((p[0] == 'e' && p[1] == 'l' && p[2] == '=') ||
+            (p[0] == 'p' && p[1] == 'r' && p[2] == 'e' && p[3] == '=')) {
+            _Bool is_pre = (p[0] == 'p');
+            p += is_pre ? 4 : 3;
+            if (!parse_el4(&p, is_pre ? pre : el)) {
+                PRINT("#ERR raw el and pre are four electrodes 0-31: el=A+,A-,V+,V-\r\n");
+                return;
             }
-            own_el = true;
+            if (is_pre) own_pre = true; else own_el = true;
+            continue;
+        }
+        if (p[0] == 'p' && p[1] == 'w' && p[2] == '=') {
+            unsigned long v = strtoul(p + 3, &end, 10);
+            if (end == p + 3 || v > 1000000) { PRINT("#ERR raw pw must be 0 to 1000000\r\n"); return; }
+            pw = v;
+            p = end;
             continue;
         }
         if (p[0] == 'a' && p[1] == 'd' && p[2] == 'c' && p[3] == '=') {
@@ -1861,7 +1885,7 @@ static void raw_capture(int16_t mode, const char *args) {
             p = end;
             continue;
         }
-        PRINT("#ERR raw arguments are i=, ch=, n=, w=, el=, adc=\r\n");
+        PRINT("#ERR raw arguments are i=, ch=, n=, w=, el=, adc=, pre=, pw=\r\n");
         return;
     }
     if (index >= measures_for(n_el)) { PRINT("#ERR raw i out of range\r\n"); return; }
@@ -1876,6 +1900,11 @@ static void raw_capture(int16_t mode, const char *args) {
     adi_AFE_SetDataFifoSource(hDevice, ADI_AFE_DATA_FIFO_SOURCE_ADC);
     adi_AFE_SetDmaRxBufferMaxSize(hDevice, 1024, 1024);
 
+    if (own_pre) {                              /* history test: hold pre first */
+        set_electrodes(pre);
+        const uint32_t t0 = DWT->CYCCNT;
+        while (DWT->CYCCNT - t0 < pw * 16) { }
+    }
     set_electrodes(e);
     ADI_AFE_RESULT_TYPE res = ADI_AFE_SUCCESS;
     meas_layout_t       lay = { 0, 0, 0 };

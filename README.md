@@ -39,6 +39,7 @@ After a reset, the board prints `OpenEIT` and starts in **16-electrode imaging**
 | `e` | **32-electrode imaging** (tetrapolar) | 896 measurements per frame |
 | `f` | Bipolar imaging (16 electrodes) | Two-wire measurements |
 | `g` | Bipolar time series | Two-wire time series |
+| `h` | **Raw capture** (fw 2.8.0) | Nothing on its own. Each `r` command captures one measurement at once and prints its raw ADC samples; the electrodes and the excitation stay on afterwards (for a scope). The dashboard's Raw tab uses it |
 | `v` | *Status query* | Prints the status line (below) without changing mode |
 | `u` | *Firmware update* | Replies `#BOOTLOADER` and hands over to the serial bootloader. See [bootloader/README.md](bootloader/README.md) |
 
@@ -55,7 +56,7 @@ At boot, after every mode change, and when you send `v`, the board prints a stat
 | `fw` | Firmware version (`FW_VERSION` in `Source/version.h`). Bump it when the data format changes |
 | `git` | The git commit the firmware was built from. It ends in `-dirty` if there were uncommitted changes |
 | `mode` | The current mode letter |
-| `n` | The number of values in each data line in this mode: `a` 1, `b` 2 (frequency and magnitude), `c` 32, `d` 192, `e` 896, `f` 192, `g` 1 |
+| `n` | The number of values in each data line in this mode: `a` 1, `b` 2 (frequency and magnitude), `c` 32, `d` 192, `e` 896, `f` 192, `g` 1, `h` 0 |
 
 The OpenEIT dashboard asks for this line when it connects, and drops any frame whose length doesn't match `n`. The line contains no `:`, so older dashboards ignore it.
 

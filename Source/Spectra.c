@@ -238,6 +238,7 @@ static float            meas_power              (const uint16_t *x, uint32_t n);
 static float            meas_power_win          (const uint16_t *x, uint32_t n, const int16_t *w,
                                                  const meas_wconst_t *c, _Bool detrend);
 static void             meas_window_build       (void);
+static void             meas_drive_ready        (void);
 static void             fmt_value               (char *out, fixed32_t v);
 static void             print_long              (const char *s);
 
@@ -370,6 +371,16 @@ int main(void)
         init_mode_bipolar();
         print_status(7);
       }
+      else if (c == 'h' && solo && mode != 8)  // Raw capture: no frames, 'r' answers at once
+      {
+        mode = 8;
+        adi_GPIO_UnInit();
+        adi_AFE_UnInit(hDevice);
+        PRINT("mode 8: raw capture\n");
+        print_status(8);
+        init_mode_tetramux();
+        meas_drive_ready();
+      }
       else if (c == 'u' && solo)  // Firmware update: enter the UART bootloader
       {
 #ifdef SPECTRA_BL_SUPPORT
@@ -425,6 +436,10 @@ int main(void)
     }
     else if (mode == 7) {
       time_series_bipolar(hDevice, seq_fast_2wire_bipolar);
+    }
+    else if (mode == 8) {
+      /* raw capture mode: nothing runs between commands; the excitation  */
+      /* stays on and the muxes stay on the last capture's electrodes      */
     }
     else {
       PRINT("no mode chosen\n");
@@ -709,7 +724,7 @@ void print_MagnitudePhase(char *text, fixed32_t magnitude, fixed32_t phase) {
     know about it discard it instead of treating it as data.
 *****************************************************************************/
 void print_status (int16_t mode) {
-    static const char     letters[] = "?abcdefg";
+    static const char     letters[] = "?abcdefgh";
     static const uint16_t nvalues[] = {
         0,
         1,                          /* a: time series, 1 magnitude per line          */
@@ -718,10 +733,11 @@ void print_status (int16_t mode) {
         NO_MEASURES_16_OPPOSITION,  /* d: 16-electrode imaging                       */
         NO_MEASURES_32_OPPOSITION,  /* e: 32-electrode imaging                       */
         NO_MEASURES_16_OPPOSITION,  /* f: bipolar imaging, 16 electrodes             */
-        1                           /* g: bipolar time series                        */
+        1,                          /* g: bipolar time series                        */
+        0                           /* h: raw capture, no data lines (fw 2.8.0)      */
     };
     char msg[96];
-    int16_t m = (mode >= 1 && mode <= 7) ? mode : 0;
+    int16_t m = (mode >= 1 && mode <= 8) ? mode : 0;
 
     sprintf(msg, "#OpenEIT fw=%s git=%s mode=%c n=%u\r\n",
             FW_VERSION, FW_GIT, letters[m], (unsigned)nvalues[m]);
@@ -990,6 +1006,21 @@ void time_series(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq) {
     Main code for the imaging function with 32 electrodes.
 
 *****************************************************************************/
+/* Window tables for the current 'm' settings, and the drive amplitude      */
+/* ('m x='). The generator takes a new amplitude only when it starts, so     */
+/* restart it, then let the drive settle for 2 ms. Run at the start of each  */
+/* imaging frame and on entering raw capture mode h.                         */
+static void meas_drive_ready(void) {
+    meas_window_build();                        /* only does work after 'm' changed i or v */
+    if (pADI_AFE->AFE_WG_AMPLITUDE != meas_x_code(meas_x_mv)) {
+        pADI_AFE->AFE_CFG &= ~BITM_AFE_AFE_CFG_WAVEGEN_EN;
+        pADI_AFE->AFE_WG_AMPLITUDE = meas_x_code(meas_x_mv);
+        pADI_AFE->AFE_CFG |= BITM_AFE_AFE_CFG_WAVEGEN_EN;
+        uint32_t t0 = DWT->CYCCNT;
+        while (DWT->CYCCNT - t0 < 32000) { }
+    }
+}
+
 void multiplex_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq,uint32_t n_el) {
     /* fw 2.3.0+: seq (the hardware-DFT sequence) is no longer used here. Each */
     /* measurement is one raw ADC sequence, TIA then AN_A, see meas_run().    */
@@ -1020,16 +1051,7 @@ void multiplex_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq,uin
     /* the CPU reduces measurement k from the other and prints it. The       */
     /* sequence runs in the SDK's non-blocking mode; meas_finish waits.      */
     uint16_t *const bufs[2] = { raw_buf, raw_buf2 };
-    meas_window_build();                        /* only does work after 'm' changed i or v */
-    /* Drive amplitude, 'm x='. The generator takes a new amplitude only when */
-    /* it starts, so restart it, then let the drive settle for 2 ms.         */
-    if (pADI_AFE->AFE_WG_AMPLITUDE != meas_x_code(meas_x_mv)) {
-        pADI_AFE->AFE_CFG &= ~BITM_AFE_AFE_CFG_WAVEGEN_EN;
-        pADI_AFE->AFE_WG_AMPLITUDE = meas_x_code(meas_x_mv);
-        pADI_AFE->AFE_CFG |= BITM_AFE_AFE_CFG_WAVEGEN_EN;
-        uint32_t t0 = DWT->CYCCNT;
-        while (DWT->CYCCNT - t0 < 32000) { }
-    }
+    meas_drive_ready();
     adi_AFE_SetRunSequenceBlockingMode(hDevice, false);
 
     if (!meas_quiet) {
@@ -1791,7 +1813,12 @@ static _Bool parse_el4(const char **pp, int16_t *out) {
 }
 
 /******************************************************************************
-    'r': raw ADC capture, in the imaging modes c, d and e.
+    'r': raw ADC capture, in the imaging modes c, d and e, and in raw capture
+    mode h (fw 2.8.0). In c, d and e it runs after the current frame and
+    imaging carries on. In h nothing else runs: it answers at once, and the
+    muxes stay on its electrodes afterwards with the excitation on, so a
+    scope can look at that setting for as long as needed. In h, i indexes
+    the 32-electrode table; el= is the usual way to choose.
 
         r [i=<index>] [ch=v|i|b] [n=<samples>] [w=<us>] [el=A+,A-,V+,V-] [adc=<cfg>]
           [pre=A+,A-,V+,V-] [pw=<us>]
@@ -1820,8 +1847,8 @@ static _Bool parse_el4(const char **pp, int16_t *out) {
     imaging parsers ignore them.
 *****************************************************************************/
 static void raw_capture(int16_t mode, const char *args) {
-    static const char letters[] = "?abcdefg";
-    uint32_t    n_el  = (mode == 3) ? 8 : (mode == 4) ? 16 : (mode == 5) ? 32 : 0;
+    static const char letters[] = "?abcdefgh";
+    uint32_t    n_el  = (mode == 3) ? 8 : (mode == 4) ? 16 : (mode == 5 || mode == 8) ? 32 : 0;
     uint32_t    index = 0, n = 1024, w = 0, adc = 0, pw = 2000;
     _Bool       tia   = false, both = false, own_el = false, own_pre = false;
     int16_t     el[4], pre[4];
@@ -1829,7 +1856,7 @@ static void raw_capture(int16_t mode, const char *args) {
     const char *p = args;
 
     if (!n_el) {
-        PRINT("#ERR raw needs an imaging mode (c, d or e)\r\n");
+        PRINT("#ERR raw needs an imaging mode (c, d or e) or raw capture mode h\r\n");
         return;
     }
 

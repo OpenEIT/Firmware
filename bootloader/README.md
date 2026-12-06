@@ -30,7 +30,7 @@ The bootloader only ever erases or writes 0x4000–0x3DFFF. It never touches its
 
 - The GCC toolchain from [../gcc/README.md](../gcc/README.md). You only need this to build images.
 - Python 3 with pyserial: `pip install pyserial`
-- Nothing to look up for the port: the tool finds the board's USB-serial chip (FTDI) by itself. If more than one FTDI port is plugged in, it lists them and asks you to name one (`PORT=COM3` for make, or `COM3` before the image name).
+- Nothing to look up for the port: the tool finds the board's USB-serial port by itself. If more than one such port is plugged in, it lists them and asks you to name one (`PORT=COM3` for make, or `COM3` before the image name).
 
 > **Windows:** Python is usually `python` rather than `python3`, so add `PYTHON=python` to the `make` commands below. For example, `make BOOTLOADER=1 upload PYTHON=python`.
 
@@ -100,7 +100,7 @@ The ADuCM350 also has a serial loader in ROM (Analog Devices AN-1262). V4 has BO
 
 This mass-erases the chip, writes the bootloader and app together (`build/spectra_full.hex`), and resets. It then catches the new bootloader's half-second window to read back a CRC, because the ROM loader can't do that itself. You can send a standalone image (a normal `make`) the same way: `python spectra_flash.py flash --rom ../gcc/build/openeit.hex`.
 
-> **Not yet tested on hardware.** The ROM path follows AN-1262. The V4 schematic has R412/R413 (not fitted) to route the FTDI to P3.6/P3.7, in case the ROM loader turns out not to use P0.6/P0.7. If `info --rom` gets no answer with BOOT held, that is the first thing to check.
+> **Not yet tested on hardware.** The ROM path follows AN-1262. If `info --rom` gets no answer with BOOT held, the ROM loader may expect the UART on P3.6/P3.7 rather than P0.6/P0.7; that is the first thing to check (a hardware option, see the hardware notes).
 
 V3 has no BOOT button: its BOOT ball (N2) isn't connected. That's why the bootloader exists.
 

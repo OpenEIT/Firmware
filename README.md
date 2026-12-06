@@ -16,7 +16,7 @@ The firmware builds with free, open tools: `arm-none-eabi-gcc` and `make`. You d
 
 ## Hardware
 
-Spectra measures 2" square and is built around the Analog Devices **ADuCM350**, a Cortex-M3 microcontroller with a precision impedance-analyser front end. ADG732 multiplexers route the current drive and voltage sense to any of 32 electrodes.
+Spectra measures 2" square and is built around the Analog Devices **ADuCM350**, a Cortex-M3 microcontroller with a precision impedance-analyser front end. Multiplexers route the current drive and voltage sense to any of 32 electrodes.
 
 <p align="center">
 	<img src="images/PCB.jpeg" height="200">

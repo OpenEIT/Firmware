@@ -1169,10 +1169,10 @@ void bipolar_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq,uint3
       }
 
       // M1,M2,M3,M4 = 1,2,4,5
-      // U4, A-, m1, position 3
-      // U2, V-, m2, position 2
-      // U1, A+. m3, position 1
-      // U5, V+, m4, position 4
+      // A-, m1, position 3
+      // V-, m2, position 2
+      // A+. m3, position 1
+      // V+, m4, position 4
       //
       // e_conf file is written as A+,A-,V+,V-
       // I've mapped them like this so the e_conf file matches the
@@ -1701,10 +1701,10 @@ static const int16_t *electrode_entry(uint32_t n_el, uint32_t index) {
     Set the four ADG732 address lines for one electrode entry e = {A+, A-, V+, V-}.
 
     M1,M2,M3,M4 = 1,2,4,5
-    U4, A-, m1, position 3
-    U2, V-, m2, position 2
-    U1, A+. m3, position 1
-    U5, V+, m4, position 4
+    A-, m1, position 3
+    V-, m2, position 2
+    A+. m3, position 1
+    V+, m4, position 4
 
     The electrode tables are written as A+,A-,V+,V- and mapped here so that
     the table matches the multiplexer assignment, i.e. A+ -> A+ etc.
@@ -1723,10 +1723,10 @@ static _Bool    mux_mask_ok;
 
 static void mux_mask_build(void) {
     static const PinMap *const cfg[4] = {
-        m3_configuration,   /* A+, U1 */
-        m1_configuration,   /* A-, U4 */
-        m4_configuration,   /* V+, U5 */
-        m2_configuration,   /* V-, U2 */
+        m3_configuration,   /* A+ */
+        m1_configuration,   /* A- */
+        m4_configuration,   /* V+ */
+        m2_configuration,   /* V- */
     };
     for (uint32_t r = 0; r < 4; r++) {
         for (uint32_t el = 0; el < 32; el++) {

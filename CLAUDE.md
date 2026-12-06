@@ -33,10 +33,11 @@ python tools\bench_frames.py interleave fw2.0.0=bench\hex\fw2.0.0.hex fw2.0.1=be
 ## Rules
 - **Serial commands are exactly two bytes**, a letter plus `\n`. Wait for the reply before sending another. Older firmware freezes on a third byte.
 - **Only one program can use COM3 at a time.** Close the dashboard before flashing or benching.
-- **The J-Link and USB serial can't be used together** on V3. The FTDI shares pins with SWD. The J-Link needs the board powered from the battery, with USB unplugged.
+- **The J-Link and USB serial can't be used together** on V3. The USB serial shares pins with SWD. The J-Link needs the board powered from the battery, with USB unplugged.
 - **Never write flash 0x5FFE8–0x5FFF7** (SWD-disable key, flash keys). Page 0 holds only the vector table, and 0x7F8/0x7FC stay 0xFFFFFFFF. The bootloader owns 0x0000–0x3FFF; the app runs 0x4000–0x3DFFF.
 - **Value checks need a fixed load** (saline phantom or resistor network). Open-circuit recordings are good for timing only.
 - **The stack is 2 KB.** `multiplex_adg732` already uses about 850 bytes. Check `-fstack-usage` when adding locals or buffers.
 - **Files use CRLF line endings.** Keep them.
 - **Commit or push only when Jean asks.**
+- **This repository is public. Keep all hardware specifics out of it:** no part numbers, designators, nets, values, placement, change lists or hardware to-dos, and no references to the hardware repository's files. Hardware context is kept privately elsewhere. Firmware and firmware test results stay here.
 - **Ideas from a private contributor's modified firmware informed this work.** Don't name that person in code, commits or docs.

@@ -2,3 +2,6 @@
 /gcc/build_app/
 /bootloader/build/
 __pycache__/
+CLAUDE.md
+CLAUDE.local.md
+.claude/

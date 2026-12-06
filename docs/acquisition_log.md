@@ -1,6 +1,6 @@
 # Spectra firmware acquisition speed-up: running log
 
-**Goal:** faster imaging frames on the ADuCM350 Spectra with firmware changes alone. A 16-electrode frame took 7.78 s with fw 2.0.0; fw 2.6.1 takes 0.49 s with 0.14 % noise at its power-up defaults, past the target of about 0.7 s. Reconstruction in the dashboard takes milliseconds, so acquisition is the bottleneck.
+**Goal:** faster imaging frames on the ADuCM350 Spectra with firmware changes alone. A 16-electrode frame took 7.78 s with fw 2.0.0; fw 2.7.2 takes 0.37 s with 0.15 % noise at its power-up defaults, past the target of about 0.7 s. Reconstruction in the dashboard takes milliseconds, so acquisition is the bottleneck.
 **Plan and background:** the private Claude Doc "Spectra: faster EIT acquisition and raw signal capture" (Jean has the link), summarised below.
 **Bench tool:** `tools/bench_frames.py`. Run it from the repo root with the dashboard closed and the board in mode d.
 - `record --label <fw> --frames 20` writes `bench/<label>_<date>.csv`.
@@ -17,7 +17,7 @@
 | 0. Baseline | 2.0.0 | Timing recorded 5 Dec 2026 (FPC unplugged) | **7.78 s** (est. 7.6) | 40.5 ms per measurement |
 | 1. Remove the 13 ms dead wait; keep WAVEGEN on | 2.0.1 | **Done.** On the board. Interleaved saline check: values match 2.0.0 (+0.12 %, within the 0.6 % run-to-run change) | **5.36 s** (est. 5.1) | 1.45x faster, 27.9 ms per measurement. Noise unchanged |
 | 2. Line parser + `r` raw capture + dashboard Raw panel | 2.1.0 | Firmware and `bench_frames.py raw` done and on the board; imaging unchanged (+0.09 %). Dashboard Raw panel not started | 5.35 s | AN_A shows a ~61 kHz tone besides 25 kHz (see log) |
-| 3. Check mux clipping on V3 (P1–P4 removed, saline, scope) | | Not started | | |
+| 3. Check mux clipping on V3 (P1–P4 removed, saline, scope) | 2.7.2 tests | Firmware-side evidence (5 Dec): the voltage path picks up the drive and changes the drive current up to 3x by mux position. Scope check still to do | | See the V4 note |
 | 4. Measure settling after a mux switch (raw capture) | 2.1.0 | **Done** with raw captures (see log) | | TIA within 0.1 % after 0.2 ms; AN_A 25 kHz amplitude within 0.6 % after 0.2 ms (the longer "settling" first logged was the 61 kHz beat, see log) |
 | 5. TIA once per drive pair | 2.2.0 | **Dropped: invalid on V3.** The drive current changes by up to 25 % with the voltage pair (see log). Replaced by a 1 ms TIA window (2.2.1), which **hung the board** (recovered to 2.1.0 with the J-Link) | 3.10 s (2.2.0) | 2.2.0 values off by −38 % to +43 % |
 | 6. Raw ADC + on-chip DFT (replaces the hardware DFT for imaging) | 2.3.0 | **Done.** On the board. Interleaved saline check: values match 2.1.0 (−0.15 %, 10th–90th percentile 0.995–1.003). Block lengths and waits set at run time with `m` | **1.81 s** (TIA 1 ms, AN_A 4 ms); 1.33 s with AN_A 2 ms | 2.95x faster than 2.1.0. Frame-to-frame noise 0.25 % (was 0.11 %) |
@@ -25,7 +25,9 @@
 | 7b. Noise without longer frames: Hann window + baseline removal, shorter TIA block, shorter settle | 2.4.0 | **Done.** Power-up defaults since 2.4.1 (i=64 v=416 s=150 w=2) | **0.73 s** | Noise 0.40 → 0.15 % at the same frame time, values unchanged. The noise is channel-independent (electronic), not saline motion |
 | 7c. Trim the dead time: settle wait, skips, guard, spare samples | 2.5.1 | **Done.** Power-up defaults s=0 a=0 k=8 g=4 j=8 e=8, all settable with `m` | **0.64 s** | 1.15x faster than 2.4.1; values +0.01 %, noise unchanged. Next limit: the CPU, ~0.56 s per frame with w=2 |
 | 7d. More signal per sample: drive amplitude | 2.6.1 | **Done.** `m x=` (50–800 mV). Power-up defaults since 2.6.1: x=800 v=288 | **0.49 s** | Noise 0.165 → 0.14 %, values unchanged. Drive current 34 % higher, not yet measured in amperes |
-| 8. In-amp gain (RG) from raw captures | hardware | Not started | | |
+| 7e. Faster windowed DFT (combined window×cos tables, float baseline step) | 2.7.0 | **Done.** CPU per frame 0.48 → 0.21 s; values within 0.009 % offline. 2.7.1: default v=192 | **0.37 s** (AFE-limited) at 0.15 % noise | Frees the CPU for shorter windows and per-measurement window lengths |
+| 7f. Voltage window length per measurement | (offline) | **Tested offline, not built.** Noise is additive and even across channels; −1.8 % total variance for the default (absolute) images | — | Only helps normalised reconstruction: 0.37 → 0.27 s at the same 90th-percentile relative noise, median 0.15 → 0.27 % |
+| 8. In-amp gain (RG) from raw captures | hardware (2.7.2 adds `r el=`, `r adc=`) | **Measured.** AD8226 at G=1.494 (RG 100 kΩ, likely R3). Voltage peak about 3000 of ±32768 codes. The ADC is 25–45 % of the voltage noise power | — | R3 = 7.15 kΩ (G 7.9) on V4: noise about 10–25 % lower, not 4x. Same-electrode test shows an unexplained 25 kHz signal |
 
 Per-measurement overhead beyond the ADC samples and waits: about 1.9 ms in 2.3.0, about 0.2 ms in 2.3.2 (sequence start-up and mux pins; the DFT, calculation and printing overlap the next measurement). Frame time is now set by `m`: roughly 192 × (s + (k + i + g + a + j + v + e) × 6.25 µs + 0.15 ms), as long as the CPU keeps up (about 2.9 ms per measurement with w=2 at i=64 v=416). The noise trade-off is the open choice: AN_A 4 ms gives 0.26 % frame-to-frame noise, 2 ms gives 0.42 %.
 
@@ -50,14 +52,98 @@ Sequences are run with `adi_AFE_EnableSoftwareCRC(hDevice, true)`, so the header
 
 - [ ] **Known-load phantom PCB.** Plugs into the 32-way FPC like an electrode array and carries a fixed resistor network, for example a ring of 32 equal resistors plus a switchable "target" resistor. It gives repeatable values for before/after checks and known answers for the reconstruction. A candidate for the V4 order; it could share the breakout adapter's footprint. It would also settle the step 1 question of which firmware reads the true value.
 - [ ] Confirm the V3 mux clipping question (step 3) before ordering V4.
+- [ ] In-amp gain (step 8): confirm R3 is RG on the V4 drawing and fit 7.15 kΩ; set `INST_AMP_GAIN` to match. Expect 10–25 % less noise.
+- [ ] Scope on V3: mux drain swing (clipping), AN_A with R30 removed (61 kHz tone), in-amp inputs during `r el=0,16,8,8`. Firmware tests (5 Dec) point to the front end; the scope separates the causes.
+- [ ] Value checks between firmware images: each reflash steps values by up to ~1 % (boot-time AFE calibration). Use more A B B A rounds, or compare settings on one image.
+- [ ] `bench_frames.py` frame time: use the board's `#PROF period=` when available; the host average still reads up to ~0.05 s high over 20 frames.
 - [ ] Measure the drive current in amperes (scope across a known resistor) at x=599 and x=800. 800 mV is the default since fw 2.6.1.
 
 ## Hardware note for V4 (not ordered yet as of 5 Dec 2026)
 
 V3, and V4 as drawn, run the ADG732 muxes from a single 3.3 V supply (VDD = VCC_ANA, VSS = GND). With P1–P4 removed, the mux side of the 47 nF DC-blocking caps has no DC reference, so AC swings below 0 V may clip. A modified board seen elsewhere used ±2.5 V mux supplies for this reason. It also used per-electrode DC-blocking caps, a balanced current source (LT1994) and a higher-gain in-amp option. Confirm on V3 (step 3) before ordering V4; if confirmed, change the V4 mux supply first.
 
+**In-amp gain resistor: change R3 from 100 kΩ to 7.15 kΩ (E96, 0.1 %).** R3 is the AD8226 gain resistor on V3 (gain = 1 + 49.4 kΩ/RG); check the designator on V4. Today's 100 kΩ gives gain 1.494, and the largest voltage signal on the saline phantom at 800 mV drive peaks at about 3000 of ±32768 ADC codes (25 kHz plus its DC offset and the ~61 kHz tone; step 8 in the log). That is about 2000 codes per unit of gain. 7.15 kΩ gives gain 7.91 and a peak near 15900 codes, half the ADC range. For more margin, 8.25 kΩ gives gain 6.99 and a peak near 14000 codes.
+- Assumes the ADC's whole code range is usable and the saline phantom's signal levels; check the datasheet input range, and the largest signal on a body, before ordering.
+- Firmware: set `INST_AMP_GAIN` in `Source/modes.h` (and `ImpedanceMeasurement_4WireBioIsolated.c`) to the new gain, e.g. 7.909, so the values keep their scale.
+- Expected effect (step 8, fw 2.7.2 noise sources): the ADC is only 25–45 % of the voltage noise power, so the frame noise drops about 10–25 %, not in proportion to the gain. Most of the noise enters before the ADC.
+
+**Voltage front end (bigger than the gain, from the 5 Dec same-electrode tests):** on V3 the voltage inputs pick up the drive (about 0.22 × the drive current with both inputs on one electrode), swapping V+ and V− changes the reading's size, and where the voltage muxes sit changes the drive current by up to 3x. Suggested for V4, in order:
+1. ±2.5 V mux supplies, or a DC reference on every mux node, so nothing floats or clips (the existing note above).
+2. A high-impedance buffer (or the in-amp itself) right at each voltage mux output, with no series 4.99 kΩ + 47 nF in front of it, so measuring a voltage draws no drive current. Keep patient-safety DC blocking on the electrode side (per-electrode caps), as the modified board seen elsewhere did.
+3. Choose one use for AN_A: the in-amp output alone (no C30 0.1 µF, no thermistor divider on the same node). A 0.1 µF load on the AD8226 output may be the source of the ~61 kHz tone.
+4. Then the gain resistor above.
+Before ordering, confirm on V3 with a scope: the mux drain swing (clipping), AN_A with R30 removed (61 kHz tone), and the same-electrode test (`python tools/same_el.py`).
+
 ## Log
 
+- **5 Dec 2026: the same-electrode signal, chased with firmware only. The voltage path on V3 is not a clean difference measurement: it picks up the drive and loads the phantom. That front end, not the ADC, is the main noise and error source.**
+  - **New `tools/same_el.py`:** runs `r el=... ch=b` (one imaging measurement on chosen electrodes) and reports the 25 kHz phasors of the drive current (TIA) and the voltage (AN_A), with the voltage's phase against the current. Saline, fw 2.7.2.
+  - **Both in-amp inputs on one electrode** (drive 0,16 unless noted):
+
+    | V electrodes | I (codes) | V (codes) | V/I | V phase vs I |
+    | --- | --- | --- | --- | --- |
+    | 8,8 | 3116–3843 | 685–849 | 0.22 | +124° |
+    | 6,6 / 7,7 / 14,14 | 1444 / 770 / 1266 | 335 / 173 / 197 | 0.23 / 0.22 / 0.16 | +124° / +124° / +101° |
+    | 8,8, drive reversed (16,0) | 3767 | 985 | 0.26 | +110° |
+    | 8,8, drive 4,20 | 1411 | 340 | 0.24 | +127° |
+    | 8,8 at x=400 / x=50 | 1334 / 219 | 296 / 44 | 0.22 / 0.20 | +124° / +125° |
+    | 0,0 (on the A+ electrode) | 2909 | **1** | 0.000 | — |
+    | 16,16 (on the A− electrode) | **13123** | 1862 | 0.14 | −10° (noise floor 57 codes) |
+
+    The pickup is a fixed fraction of the drive current (about 0.22 at +124°), the same at every electrode not driven, linear in the drive, and gone when both inputs sit on the driven A+ electrode.
+  - **Swapping V+ and V− doesn't just flip the sign:** 14,12 gives 593 codes, 12,14 gives 182; 8,6 73, 6,8 16; 24,22 68, 22,24 97. A true difference would keep its size.
+  - **The drive current depends on where the voltage muxes are:** same drive pair, I from 770 to 3843 codes with the V muxes on different electrodes, and 13123 with them on A−. The step 5 finding (up to 25 %) is much larger here. It also wanders between runs (same 8,8: 3116 then 3843 minutes later).
+  - **Noise follows the pickup:** the floor is 3–3.8 codes per sample with both inputs on one electrode, against 1.7–2.25 on real pairs and 1.1 for the ADC alone.
+  - **Schematic (V3 sheet 8):** each voltage lead runs mux → 4.99 kΩ → 47 nF → in-amp input, biased by 10 MΩ to VBIAS; the mux side of the 47 nF has no DC reference with P1–P4 removed, and the muxes run on 0–3.3 V. The in-amp output (AN_A) also drives C30 (0.1 µF to ground) and a thermistor divider from REF_EXCITE (R27 22.6 kΩ, R28) through R30 (0 Ω), which looks like a choose-one option fitted both ways.
+  - **Reading:** the voltage inputs are not high-impedance or isolated from the drive on V3. Likely causes, not separated yet without a scope: the floating, single-supply mux nodes (charge and clipping that depend on recent mux settings, the step 3 question), and drive coupling into one in-amp input path. The 0.1 µF on the in-amp output is a candidate for the ~61 kHz tone.
+  - **For speed:** none of this is fixable in firmware. Gain (R3) is secondary; the V4 front end is the lever (see the V4 note).
+- **5 Dec 2026: fw 2.7.2, where the voltage noise comes from. The ADC is about a third of it; more in-amp gain would cut frame noise by roughly 10–25 %, not 4x.**
+  - **Firmware 2.7.2:** `r` takes `el=A+,A-,V+,V-` (any electrodes 0–31) and `adc=<cfg>` (the ADC input: MUX_SEL plus GAIN_OFFS_SEL<<8). Imaging unchanged. Image `bench/hex/fw2.7.2.hex`.
+  - **New `tools/noise_source.py`:** captures 2048 samples (w=1000 µs) from each source and reports the white-noise floor, codes rms per sample, from the median Hann band power clear of 25 kHz, its harmonics and the ~61 kHz tone. Files `bench/raw/nsrc_*`, `nsrc2_*` (16:29–16:30), saline, 800 mV.
+
+    | Input | Floor (codes rms) | 25 kHz (codes) |
+    | --- | --- | --- |
+    | ADC alone (`adc=0x21C`, AUX offset-calibration input, same gain/offset path as AN_A) | **1.10–1.16** | 5–8 |
+    | Weak pair, i=50 (el 8,24,6,4) | 1.68 | 75 |
+    | Weak pair, el 0,16,8,6 | 1.96 | 73 |
+    | Strong pair, i=5 (el 0,16,14,12) | 2.25 | 651 |
+    | Both in-amp inputs on one electrode (8, 14, 24, 30, or 1) | 3.0–3.8 | **790–870** |
+
+  - **Share of the noise:** the ADC is about 40–45 % of the noise power on weak pairs and about 25 % on strong ones. The rest enters before the ADC (in-amp and its inputs) and grows a little with the signal. These floors explain the frame-to-frame value noise: at v=192 they predict 0.28 % on i=50 (measured about 0.37 %) and 0.043 % on i=5 (about 0.05 %).
+  - **What a gain of 7.9 (R3 = 7.15 kΩ) would do:** shrink the ADC share by 5.3x, leaving the rest: noise down about 26 % on weak pairs, 13 % on strong ones. Comparable to the 2.6.1 drive increase: worth it on V4 since it costs a resistor, but it won't halve the frame time.
+  - **Unexpected:** with both in-amp inputs on the same electrode there should be no 25 kHz difference signal, but there is 790–870 codes, more than the strongest real pair, and nearly the same at every electrode, mid-array included. So it is not the electrode's common-mode voltage. Something besides the electrode difference reaches the in-amp, or two muxes on one electrode load it unequally. It fits the step 5 finding that the voltage inputs draw drive current. Not explained yet; it matters for V4's front end more than for speed.
+- **5 Dec 2026: step 8, in-amp gain, checked from saved raw captures. The voltage signal uses under a tenth of the ADC's code range; a higher gain looks worth one resistor swap.**
+  - **Part:** the V3 BOM lists an AD8226 in-amp (U6). Its gain is 1 + 49.4 kΩ/RG; `INST_AMP_GAIN` 1.494 gives RG = 100 kΩ, and R3 is the only 100 kΩ part, so R3 is likely RG (check on the schematic).
+  - **Headroom at 800 mV** (`bench/raw/drive_x800_*`): i=5 AN_A 25 kHz amplitude 649 codes, DC offset +1500 to +1700 codes, peak 2541 codes; i=50: 75 codes, offset about −1000. The strongest channel in a v=192 frame (i=69) reads 1.28x i=5, so its peak is about 3000 codes of ±32768 (assuming the whole code range is usable, not yet checked against the datasheet). A gain of 4–5 (RG about 12–16 kΩ) would keep the peak near 15000 codes. The DC offset and the ~61 kHz tone grow with it.
+  - **Noise floor of the voltage samples** (median power in bands clear of 25 and 61 kHz, Hann): 1.5–1.7 codes rms per sample on i=50 at 300 and 800 mV alike, 2.3–2.5 codes on i=5. It doesn't change with the drive, so it is electronic noise after the electrodes: the in-amp output or the ADC. If most of it is the ADC, a gain of 4 cuts the voltage noise in values by 4.
+  - **What it might buy, from the item-3 fit** (σ² = A/nv + B, median A part 0.141 %, floor B 0.060 % at v=192): with A/16 the noise at v=192 would be about 0.07 %, or the 0.15 % of today at a much shorter window, a frame near 0.2 s. An upper bound: the drive increase in 2.6.1 delivered about half of its expected gain, and in-amp input noise would grow with the gain.
+  - **Next:** a test that shows whether the floor is the ADC (needs the ADC input switched to a quiet node, or the in-amp inputs shorted), or simply swap R3 on one board and compare noise with `bench_frames.py` (update `INST_AMP_GAIN` to match).
+- **5 Dec 2026: item 3, a voltage window length per measurement, tested offline. Little to gain for the default images; no firmware written.**
+  - **Data:** uniform v=96, 192 and 576 on fw 2.7.1, saline, 2 × 30 frames each (`bench/v96_*`, `v192_*`, `v576_*`, 16:02–16:04). `tools/window_plan.py` fits each channel's noise as σ² = A/nv + B (A averages down with the window, B doesn't) and plans lengths in steps of 32 between 64 and 576.
+  - **Measured relative noise:** v=96 median 0.222 % (90th 0.789 %, max 2.83 %); v=192 0.153 % (0.589 %, 1.53 %); v=576 0.103 % (0.332 %, 1.16 %). Floor B: median 0.060 %, 90th 0.146 %.
+  - **Noise is additive:** in value units it is about the same on every channel (v=192, by signal quartile weak → strong: 2.51, 2.42, 2.57, 3.38). Weak channels look noisy only in relative terms.
+  - **Planned windows, relative noise:** longer windows on weak channels, shorter on strong. Same 90th percentile as v=192: 0.271 s instead of 0.371 s, but the median rises 0.15 → 0.27 %. Same frame time, time shared as √A: 90th 0.59 → 0.39 %, max 1.53 → 1.08 %, median 0.15 → 0.19 %.
+  - **Planned windows, absolute noise:** what the dashboard's default reconstruction uses (`jac`, and `greit`, both `normalize=False`; only `bp` normalises). Best sharing at the same frame time lowers the total variance by only 1.6–1.9 % (v=128 to 288). Uniform windows are already near-best.
+  - **Conclusion:** not worth the firmware (per-measurement wait patching, a table of windows and constants per length) for the default images. Worth revisiting only for normalised reconstruction, or if the weak channels' relative noise turns out to matter.
+- **5 Dec 2026: fw 2.7.1, power-up default v=192. 0.371 s per frame, 0.151 % noise.** Jean's choice of speed over the 0.13 % of v=288.
+  - Bare `m` replies `#MEAS i=64 v=192 s=0 a=0 w=2 p=0 q=0 k=8 g=4 j=8 e=8 x=800 fs=160000`.
+  - 40 frames on saline straight after flashing: host average 0.374 s, board `period=` **0.371 s**, median channel noise **0.151 %** (`bench/fw2.7.1_20261205_155802.csv`; image `bench/hex/fw2.7.1.hex`). Values as `m v=192` on 2.7.0 (1.0000 against v=288, see below).
+  - Against the start: 2.0.0 7.78 s per frame (21x faster now); 2.1.0 5.35 s at 0.10–0.13 % noise (14x).
+- **5 Dec 2026: fw 2.7.0, faster windowed DFT. CPU per frame 0.48 → 0.21 s; the AFE is again the only limit. Defaults and frame time unchanged (0.485 s); v=192 now gives 0.37 s at 0.15 % noise.**
+  - **Change:** one table per block of {w·cos, w·sin} pairs, rounded to 16 bits (`meas_wcs`, 8 KB in RAM0; the old Hann table left RAM1), so the sample loop is two `smlal` multiply-adds, a running sum and a sum of running sums (13 instructions per sample; Σk·x = n·Σx − Σ running sums). The baseline step uses factors precomputed from the rounded table and a few float operations; the centred sum d = 2Σ(k−kc)x is formed exactly in 64 bits first, so the floats don't cancel. Before, about 0.4 ms per call went on software double arithmetic. RAM0 now 13.6 of 16 KB.
+  - **Offline check** against the 2.6.1 estimator (integer-exact model, float steps rounded to 32 bits) on 45 saved raw captures and seven block placements and lengths (`bench/raw/edges_*`): worst difference 0.0087 % (a TIA window starting right at the switch with s=0); 0.0012 % for the table rounding alone.
+  - **`m p=1` at the defaults:** dfti 129 → 37 ms, dftv 292 → 114 ms per frame; total CPU (with mux, calc, print) about 0.21 s against 0.485 s of AFE time (seqwait 277 ms).
+  - **A/B by flashing, 2.6.1 against 2.7.0:** not usable for values. Every reflash stepped the values by up to 1.1 % either way, whichever image (runs `fw2.6.1_*`, `fw2.7.0_*` 15:47–15:50). The AFE calibrations run at each boot, so the absolute gain likely shifts by up to ~1 % per reset; value checks between images need more rounds, or settings on one image. Noise matched: 0.12–0.13 % on both.
+  - **Settings on one image** (A B B A, 2 × 20 frames; frame times are the board's `period=` from `m p=1` probes, the host's whole-run average reads high by up to ~0.05 s over 20 frames):
+
+    | A → B | Frame (board) | Noise | Values B / A |
+    | --- | --- | --- | --- |
+    | i=64 → i=32 | 0.485 → 0.446 s | 0.13 → **0.18 %** | 0.9995 |
+    | i=64 v=288 → i=96 v=256 | same | 0.130 → 0.128 % | 1.0000 |
+    | v=288 → v=192 | 0.485 → **0.371 s** | 0.131 → **0.150 %** | 1.0000 |
+
+    Files `i64_*`, `i32_*`, `i64v288_*`, `i96v256_*`, `v288_*`, `v192_*` (15:50–15:53). The current block matters for noise (halving it costs more than it saves); the 64/288 split is about right.
+  - Defaults unchanged at i=64 v=288 (0.485 s, 0.13 %). `m v=192` gives 0.37 s at 0.15 %, still below 2.5.1's 0.16 %.
 - **5 Dec 2026: fw 2.6.1, power-up defaults v=288 and drive 800 mV. 0.49 s per frame, 0.14 % noise.** Jean chose to make it the default before the drive current is measured in amperes (still on the to-do list).
   - Bare `m` replies `#MEAS i=64 v=288 s=0 a=0 w=2 p=0 q=0 k=8 g=4 j=8 e=8 x=800 fs=160000`. The generator starts at 599 mV (`VPEAK`, set at mode init) and the first imaging frame restarts it at 800 mV. A raw capture after boot (`bench/raw/boot261_i5_20261205_153257.csv`) shows TIA 4079 codes at i=5, as at 800 mV (599 mV gave ~3035).
   - 30 frames on saline straight after flashing: **0.491 s per frame, median channel noise 0.136 %** (`bench/fw2.6.1_20261205_153319.csv`; image `bench/hex/fw2.6.1.hex`). The values match 2.6.0's defaults (1.0000, see the A/B in the entry below).

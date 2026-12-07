@@ -33,7 +33,7 @@ from noise_source import capture  # noqa: E402
 from same_el import phasor  # noqa: E402
 
 OUT = os.path.join(HERE, '..', 'bench')
-DEFAULTS = 'm x=800 v=192'
+DEFAULTS = 'm x=800 i=32 v=64'
 FS = 160000
 
 

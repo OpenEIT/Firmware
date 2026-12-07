@@ -18,7 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import bench_frames as bf  # noqa: E402
 
-RESET = 'm i=64 v=192 s=0 a=0 w=2 k=8 g=4 j=8 e=8 x=800 q=0 p=1'   # fw 2.7.1 defaults
+RESET = 'm i=32 v=64 s=0 a=0 w=2 k=8 g=4 j=8 e=8 x=800 q=0 p=1'   # fw 2.13.0 defaults
 
 
 def main():

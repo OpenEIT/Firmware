@@ -89,8 +89,8 @@ A bare `m` prints the current settings. After a change it prints them again; an 
 |---|---|---|---|
 | `f` | 25000 | 5000–35000, steps of 5000 | Excitation frequency in Hz (fw 2.10.0) |
 | `x` | 800 | 50–800 | Excitation amplitude, mV peak. The drive current scales with it |
-| `i` | 64 | multiple of 32 | Drive current samples per measurement (64 = 0.4 ms at 160 kSPS) |
-| `v` | 192 | multiple of 32 | Voltage samples per measurement (192 = 1.2 ms). Longer is less noisy and slower |
+| `i` | 32 | multiple of 32 | Drive current samples per measurement (32 = 0.2 ms at 160 kSPS) |
+| `v` | 64 | multiple of 32 | Voltage samples per measurement (64 = 0.4 ms). Longer is less noisy and slower |
 | `w` | 2 | 0, 1, 2 | DFT window: 0 none, 1 Hann, 2 Hann after removing each block's straight-line baseline |
 | `s` | 0 | 0–100000 | Microseconds from the electrode switch to the first sample |
 | `a` | 0 | 0–1000 | Extra microseconds of settling after the switch from the current to the voltage input |
@@ -101,7 +101,18 @@ A bare `m` prints the current settings. After a change it prints them again; an 
 | `p` | 0 | 0, 1 | 1: after each frame print a `#PROF` line with the time spent in each part of the frame |
 | `q` | 0 | 0, 1 | 1: frames print no values (for timing tests with `p=1`) |
 
-All samples of one measurement, `k + i + g + j + v` plus `a` (at 0.16 samples per µs), must fit in 2048. At the defaults a 16-electrode frame takes 0.36 s. Example:
+All samples of one measurement, `k + i + g + j + v` plus `a` (at 0.16 samples per µs), must fit in 2048. At the defaults a 16-electrode frame takes 0.164 s (about 6 a second) with 0.32 % frame-to-frame noise on a saline phantom. Before fw 2.13.0 the defaults were `i=64 v=192`: 0.36 s and 0.18 %; send `m i=64 v=192` for the quieter, slower frames. Other settings, measured on saline at 16 electrodes:
+
+| Setting | Frame | Noise (median channel) |
+|---|---|---|
+| `i=64 v=192` | 0.36 s | 0.18 % |
+| `i=64 v=64` | 0.21 s | 0.29 % |
+| `i=32 v=64` (default) | 0.164 s | 0.32 % |
+| `i=32 v=32` | 0.13 s | 0.43 % |
+
+The voltage block sets the noise, so shorten `i` before `v`. Below about 0.11 s per frame the serial link is the limit.
+
+Since fw 2.14.0 the board sends each imaging frame in one burst when the frame is done (a 32-electrode frame in 1.5 KB pieces), so the line goes quiet between frames and a USB serial driver passes each frame on as soon as it ends. Before, the values went out one by one while measuring, the output never paused, and on Windows the FTDI driver passed it on in 4 KB blocks: three 16-electrode frames at a time. 8-electrode frames still come too close together for that pause (28 ms apart); on Windows, setting the newline as the port's event character (`DCB.EvtChar` and `SetCommMask(EV_RXFLAG)`, as the dashboard does) delivers each one. Example:
 
 ```
 m v=96

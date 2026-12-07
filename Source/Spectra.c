@@ -76,13 +76,26 @@ License Agreement.
 /* Size of Tx and Rx buffers. RX is the UART driver's ring buffer; commands are */
 /* assembled from it into cmd_line by cmd_poll(), one line at a time.           */
 #define RX_BUFFER_SIZE     64
-#define TX_BUFFER_SIZE     100
-#define TX_CHUNK           90     /* adi_UART_BufTx refuses writes larger than TX_BUFFER_SIZE */
+/* fw 2.14.0: 2048 (was 100), so a whole 16-electrode frame (about 1.3 KB)   */
+/* fits and goes out by interrupt while the next frame measures.             */
+#define TX_BUFFER_SIZE     2048
+#define TX_CHUNK           90     /* print_long's piece size (at most TX_BUFFER_SIZE) */
+/* Imaging frame text is collected here and sent in bursts (fw 2.14.0).      */
+#define FRAME_TXT_MAX      1536
 #define CMD_LINE_MAX       80
 
 /* Rx and Tx buffers */
 static uint8_t RxBuffer[RX_BUFFER_SIZE];
-static uint8_t TxBuffer[TX_BUFFER_SIZE];
+static uint8_t TxBuffer[TX_BUFFER_SIZE] __attribute__((section(".volatile_ram"), aligned(4)));
+
+/* Imaging frame text (fw 2.14.0). Printed value by value while measuring,   */
+/* the output never paused, and a USB serial driver that passes data on when  */
+/* the line goes quiet (the FTDI latency timer, 16 ms) held it until a 4 KB   */
+/* block filled: three 16-electrode frames at a time. Collected here and sent */
+/* at the frame's end (or when full: 32 electrodes), the line is quiet        */
+/* between bursts and each frame reaches the PC as soon as it is sent.        */
+static char     frame_txt[FRAME_TXT_MAX] __attribute__((section(".volatile_ram"), aligned(4)));
+static uint16_t frame_len;
 
 /* Command line assembled from the RX ring: letter, optional arguments, '\n' */
 static char     cmd_line[CMD_LINE_MAX];
@@ -121,13 +134,13 @@ static uint32_t meas_g     = 4;     /* converted on TIA after its block, before 
 static uint32_t meas_j     = 8;     /* dropped after the TIA -> AN_A switch      */
 static uint32_t meas_e     = 8;     /* spare conversions after the AN_A block so */
                                     /* the DMA count is surely reached           */
-/* Defaults (fw 2.7.1): 0.37 s per 16-electrode frame, 0.15 % frame-to-     */
+/* Defaults (fw 2.13.0): 0.164 s per 16-electrode frame, 0.32 % frame-to-   */
 /* frame noise on the saline phantom, with the drive at 800 mV (x below).    */
 /* fw 2.3.0-2.4.0 used i=160 v=640 s=500 w=0; fw 2.4.1-2.5.0 s=150 a=50;     */
 /* fw 2.5.1-2.6.0 v=416 at 599 mV (0.64 s, 0.16 %); fw 2.6.1-2.7.0 v=288     */
-/* (0.49 s, 0.13 %).                                                         */
-static uint32_t meas_ni    = 64;    /* TIA samples: 0.4 ms, 10 periods           */
-static uint32_t meas_nv    = 192;   /* AN_A samples: 1.2 ms, 30 periods          */
+/* (0.49 s, 0.13 %); fw 2.7.1-2.12.0 i=64 v=192 (0.36 s, 0.18 %).            */
+static uint32_t meas_ni    = 32;    /* TIA samples: 0.2 ms, 5 periods            */
+static uint32_t meas_nv    = 64;    /* AN_A samples: 0.4 ms, 10 periods          */
 static uint32_t meas_s_us  = 0;     /* electrode switch to the ADC start, us     */
 static uint32_t meas_a_us  = 0;     /* extra AN_A settling after the switch, us  */
 /* Drive amplitude, mV peak, set with 'm x=' (fw 2.6.0). Written to the       */
@@ -301,6 +314,8 @@ static float            cal_current_ua          (float amp_codes);
 static void             fmt_milli               (char *out, float x);
 static float            bis_power               (uint32_t adc_cfg);
 static void             print_long              (const char *s);
+static void             frame_put               (const char *s);
+static void             frame_flush             (void);
 
 int main(void)
 {
@@ -1131,7 +1146,7 @@ void multiplex_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq,uin
     adi_AFE_SetRunSequenceBlockingMode(hDevice, false);
 
     if (!meas_quiet) {
-      PRINT("magnitudes: ");
+      frame_put("magnitudes: ");
     }
     set_electrodes(electrode_entry(n_el, 0));   /* A+, A-, V+, V- onto the four ADG732 muxes */
     prof_mark(PROF_PINS);
@@ -1173,7 +1188,7 @@ void multiplex_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq,uin
         prof_mark(PROF_DFT_V);
       }
       else {
-        PRINT("FAILED Impedance Measurement");
+        frame_put("FAILED Impedance Measurement");
       }
 
       /* magnitude = |V| / |I| * rtiaAndGain, in fixed32_t (4 fractional bits) */
@@ -1183,15 +1198,17 @@ void multiplex_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq,uin
       fmt_value(tmp, result);                               /* "2039.1," */
       prof_mark(PROF_CALC);
       if (!meas_quiet) {
-        PRINT(tmp);
+        frame_put(tmp);
       }
       prof_mark(PROF_PRINT);
     }
     adi_AFE_SetRunSequenceBlockingMode(hDevice, true);
     if (!meas_quiet) {
-      PRINT("\r\n");
+      frame_put("\r\n");
     }
-    uart_tx_wait();
+    /* the frame goes out by interrupt while the next one measures, so no    */
+    /* uart_tx_wait here (before fw 2.14.0 there was one; little was left)   */
+    frame_flush();
     prof_mark(PROF_PRINT);
 
     if (meas_prof) {
@@ -1706,6 +1723,30 @@ static void print_long(const char *s) {
         s    += k;
         left -= k;
     }
+}
+
+/* Send the collected frame text (fw 2.14.0). Waits only if the transmit    */
+/* ring is still too full, which at the defaults it never is.               */
+static void frame_flush(void) {
+    if (frame_len) {
+        int16_t size = (int16_t)frame_len;
+        adi_UART_BufTx(hUartDevice, frame_txt, &size);
+        frame_len = 0;
+    }
+}
+
+/* Add text to the frame; sends what is collected first if it would not fit */
+static void frame_put(const char *s) {
+    size_t k = strlen(s);
+    if (frame_len + k > FRAME_TXT_MAX) {
+        frame_flush();
+    }
+    if (k > FRAME_TXT_MAX) {          /* never at the imaging lines' sizes */
+        print_long(s);
+        return;
+    }
+    memcpy(&frame_txt[frame_len], s, k);
+    frame_len += (uint16_t)k;
 }
 
 /* Number of measurements per frame for 8, 16 or 32 electrodes */
@@ -2575,7 +2616,7 @@ static void fmt_value(char *out, fixed32_t v) {
         steps of 5000 (default 25000, FREQ; fw 2.10.0). Applies from the next frame.
 
     Prints the settings after any change, or on a bare 'm':
-        #MEAS i=64 v=192 s=0 a=0 w=2 p=0 q=0 k=8 g=4 j=8 e=8 x=800 f=25000 fs=160000
+        #MEAS i=32 v=64 s=0 a=0 w=2 p=0 q=0 k=8 g=4 j=8 e=8 x=800 f=25000 fs=160000
     Settings last until reset. Errors print one '#ERR m ...' line and change
     nothing. Neither line contains ':', so imaging parsers ignore them.
 *****************************************************************************/

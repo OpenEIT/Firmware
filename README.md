@@ -57,6 +57,7 @@ At boot, after every mode change, and when you send `v`, the board prints a stat
 | `git` | The git commit the firmware was built from. It ends in `-dirty` if there were uncommitted changes |
 | `mode` | The current mode letter |
 | `n` | The number of values in each data line in this mode: `a` 1, `b` 2 (frequency and magnitude), `c` 32, `d` 192, `e` 896, `f` 192, `g` 1, `h` 0 |
+| `rate` | Mode `a` only (fw 2.15.0): time series lines a second, the sample rate (`m t=`). The line is printed again when `m t=` changes it |
 
 The OpenEIT dashboard asks for this line when it connects, and drops any frame whose length doesn't match `n`. The line contains no `:`, so older dashboards ignore it.
 
@@ -80,7 +81,7 @@ Settings changed with `m` (and `r f=`) last until the board is reset; the power-
 
 ```
 m [f=<Hz>] [x=<mV>] [i=<samples>] [v=<samples>] [w=0|1|2] [s=<us>] [a=<us>]
-  [k=<samples>] [g=<samples>] [j=<samples>] [e=<samples>] [p=0|1] [q=0|1]
+  [k=<samples>] [g=<samples>] [j=<samples>] [e=<samples>] [p=0|1] [q=0|1] [t=<per s>]
 ```
 
 A bare `m` prints the current settings. After a change it prints them again; an error prints one `#ERR m ...` line and changes nothing. New values apply from the next frame.
@@ -100,6 +101,7 @@ A bare `m` prints the current settings. After a change it prints them again; an 
 | `e` | 8 | 4–256 | Spare samples converted after the voltage block |
 | `p` | 0 | 0, 1 | 1: after each frame print a `#PROF` line with the time spent in each part of the frame |
 | `q` | 0 | 0, 1 | 1: frames print no values (for timing tests with `p=1`) |
+| `t` | 100 | 1–500 | Time series (mode `a`) lines a second, the sample rate (fw 2.15.0; fixed at 25 before) |
 
 All samples of one measurement, `k + i + g + j + v` plus `a` (at 0.16 samples per µs), must fit in 2048. At the defaults a 16-electrode frame takes 0.164 s (about 6 a second) with 0.32 % frame-to-frame noise on a saline phantom. Before fw 2.13.0 the defaults were `i=64 v=192`: 0.36 s and 0.18 %; send `m i=64 v=192` for the quieter, slower frames. Other settings, measured on saline at 16 electrodes:
 
@@ -116,7 +118,7 @@ Since fw 2.14.0 the board sends each imaging frame in one burst when the frame i
 
 ```
 m v=96
-#MEAS i=64 v=96 s=0 a=0 w=2 p=0 q=0 k=8 g=4 j=8 e=8 x=800 f=25000 fs=160000
+#MEAS i=64 v=96 s=0 a=0 w=2 p=0 q=0 k=8 g=4 j=8 e=8 x=800 f=25000 t=100 fs=160000
 ```
 
 #### `r`: raw ADC capture
@@ -167,7 +169,7 @@ r ch=cal
 | `#OpenEIT fw=... git=... mode=d n=192` | At reset, after a mode change, and on `v` (see [Status line](#status-line)) |
 | `mode 4: 16 electrode imaging` | After a mode change |
 | `magnitudes: 382.3,223.3,741.3,...` | One imaging frame (modes `c`, `d`, `e`), `n` values. Since fw 2.10.1 with one decimal and no padding |
-| `     397.6875 ` | One time series value (mode `a`), 25 lines a second |
+| `     397.6875 ` | One time series value (mode `a`), 100 lines a second by default (`m t=`; 25 before fw 2.15.0) |
 | `magnitudes:200;      84.0625 ` | One spectroscopy frequency and its value (mode `b`), 15 lines per sweep |
 | `#MEAS ...` | The `m` settings |
 | `#RAW ...` then `#RAWDATA ...` | One raw capture |
@@ -182,7 +184,9 @@ Programs that read frames skip lines starting with `#` (the dashboard and `tools
 
 This mode measures the impedance between one set of electrodes over and over, so you can watch it change over time. It uses a 4-wire (tetrapolar) measurement. Connect the electrodes in this order: **A+, V+, V−, A−**. A+ and A− carry the current, and V+ and V− sense the voltage.
 
-Since fw 2.9.0 it measures the same way imaging does: raw ADC samples of the drive current and then of the voltage, reduced on the processor, with the `m` settings. The electrode multiplexers are set to one fixed setting (measurement 0 of the 16-electrode table), so they are in the same state every time. The board prints a steady 25 lines a second (`TS_RATE_HZ` in `Source/Spectra.c`), each the mean of the measurements made in its 40 ms.
+Since fw 2.9.0 it measures the same way imaging does: raw ADC samples of the drive current and then of the voltage, reduced on the processor, with the `m` settings. The electrode multiplexers are set to one fixed setting (measurement 0 of the 16-electrode table), so they are in the same state every time. The board prints a steady 100 lines a second by default, each the mean of the measurements made in its 10 ms (about 11 at the default `m` settings). `m t=<lines a second>` (1 to 500, fw 2.15.0) changes the rate, and the status line's `rate=` gives it, so a program knows the sample rate Fs. Before fw 2.15.0 it was fixed at 25 lines a second.
+
+A faster rate does not add noise once the values are filtered to the same bandwidth: on the saline phantom 100 lines a second give 0.44-0.48 % per value against 0.22 % at 25, and 0.19-0.26 % against 0.19 % after a 10 Hz low pass. 100 a second follows the shape of a heartbeat (about 1-3 Hz, with harmonics to about 10 Hz).
 
 <p align="center">
 	<img src="images/timeseriesexample.png" height="300">
@@ -242,7 +246,7 @@ This image of a thorax was taken with this firmware. The hardest part was placin
 
 ### How the measurements are made
 
-**Imaging, time series and spectroscopy** (`a` to `e`). The analog front end drives a sine wave (25 kHz by default, `m f=`; amplitude `m x=`) between the two drive electrodes, chosen through the electrode multiplexers. For each measurement the ADC samples the drive current (`m i=` samples) and then the voltage between the two sense electrodes (`m v=` samples) at 160 kSPS, in one uninterrupted sequence. The processor reduces each block to the amplitude at the excitation frequency with a single-frequency DFT (by default through a Hann window, after removing the block's straight-line baseline), and reports |V| / |I| scaled by `RTIA` and `INST_AMP_GAIN` (`Source/modes.h`). Imaging has worked this way since fw 2.3.0; time series and spectroscopy since fw 2.9.0, on one fixed electrode setting. Time series averages the measurements in each 40 ms; spectroscopy uses 12.5 ms blocks at each frequency. Before these versions the front end's hardware DFT was used.
+**Imaging, time series and spectroscopy** (`a` to `e`). The analog front end drives a sine wave (25 kHz by default, `m f=`; amplitude `m x=`) between the two drive electrodes, chosen through the electrode multiplexers. For each measurement the ADC samples the drive current (`m i=` samples) and then the voltage between the two sense electrodes (`m v=` samples) at 160 kSPS, in one uninterrupted sequence. The processor reduces each block to the amplitude at the excitation frequency with a single-frequency DFT (by default through a Hann window, after removing the block's straight-line baseline), and reports |V| / |I| scaled by `RTIA` and `INST_AMP_GAIN` (`Source/modes.h`). Imaging has worked this way since fw 2.3.0; time series and spectroscopy since fw 2.9.0, on one fixed electrode setting. Time series averages the measurements in each line's period (10 ms by default); spectroscopy uses 12.5 ms blocks at each frequency. Before these versions the front end's hardware DFT was used.
 
 **Bipolar modes** (`f`, `g`) still use the original method: the hardware DFT, calibrated against an on-board reference resistor (`RCAL`), with fixed-point arithmetic from CMSIS-DSP.
 

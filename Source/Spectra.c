@@ -203,12 +203,18 @@ static uint32_t meas_tab_f;         /* frequency the tables hold, 0 = not built 
 
 /* Time series and spectroscopy (fw 2.9.0): the imaging method on one fixed */
 /* electrode setting, measurement 0 of the TS_EL_N-electrode table, so the  */
-/* muxes are in a known state. Time series prints TS_RATE_HZ lines a second, */
+/* muxes are in a known state. Time series prints ts_rate_hz lines a second, */
 /* each the mean of the measurements in its period. Spectroscopy takes      */
 /* BIS_N samples of each input per frequency (12.5 ms, as the hardware DFT  */
 /* took 13 ms) after dropping BIS_K.                                         */
 #define TS_EL_N            16
-#define TS_RATE_HZ         25
+/* Time series lines a second, set with 'm t=' (fw 2.15.0; 25, fixed, from   */
+/* 2.9.0). 100 a second follows a heartbeat's shape; each line then averages */
+/* about 11 measurements at the default i=32 v=64 instead of about 47.       */
+#define TS_RATE_DEFAULT    100
+#define TS_RATE_MIN        1
+#define TS_RATE_MAX        500
+static uint32_t ts_rate_hz = TS_RATE_DEFAULT;
 #define BIS_N              2000
 #define BIS_K              16
 #if (BIS_N + BIS_K > RAW_MAX_SAMPLES) || (BIS_N > RAW_MAX_SAMPLES)
@@ -479,7 +485,11 @@ int main(void)
       }
       else if (c == 'm' && (solo || cmd_line[1] == ' '))  // Imaging block lengths and waits
       {
+        uint32_t rate = ts_rate_hz;
         meas_config(&cmd_line[1]);
+        if (mode == 1 && rate != ts_rate_hz) {
+          print_status(mode);       /* the dashboard reads the new rate from it */
+        }
       }
       /* Anything else (including a repeat of the current mode's letter) is ignored, */
       /* as before.                                                                  */
@@ -794,9 +804,11 @@ void print_MagnitudePhase(char *text, fixed32_t magnitude, fixed32_t phase) {
     Status line: identifies the firmware and the data format of the current mode.
 
     #OpenEIT fw=2.0.0 git=5eff0ee mode=d n=192
+    #OpenEIT fw=2.15.0 git=5eff0ee mode=a n=1 rate=100
 
     n is the number of numeric values in each data line, as the dashboard
-    parses it. The line deliberately contains no ':' so dashboards that do not
+    parses it. In time series (mode a, fw 2.15.0) rate is the number of lines
+    a second ('m t='); the line is printed again when it changes. The line deliberately contains no ':' so dashboards that do not
     know about it discard it instead of treating it as data.
 *****************************************************************************/
 void print_status (int16_t mode) {
@@ -815,8 +827,12 @@ void print_status (int16_t mode) {
     char msg[96];
     int16_t m = (mode >= 1 && mode <= 8) ? mode : 0;
 
-    sprintf(msg, "#OpenEIT fw=%s git=%s mode=%c n=%u\r\n",
+    sprintf(msg, "#OpenEIT fw=%s git=%s mode=%c n=%u",
             FW_VERSION, FW_GIT, letters[m], (unsigned)nvalues[m]);
+    if (m == 1) {
+        sprintf(&msg[strlen(msg)], " rate=%lu", (unsigned long)ts_rate_hz);
+    }
+    strcat(msg, "\r\n");
     PRINT(msg);
 }
 
@@ -1040,14 +1056,15 @@ void time_series_bipolar(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq)
     of the drive current then the voltage pair, DFT on the CPU, the 'm'
     settings) repeated on one fixed electrode setting: measurement 0 of the
     TS_EL_N-electrode table, so the muxes are always in a known state. Each
-    line is the mean of the measurements made in its 1/TS_RATE_HZ s, so lines
-    come at a steady TS_RATE_HZ. Before 2.9.0 this used the hardware DFT and
+    line is the mean of the measurements made in its 1/ts_rate_hz s, so lines
+    come at a steady ts_rate_hz ('m t=', default 100 from fw 2.15.0, 25
+    before). Before 2.9.0 this used the hardware DFT and
     left the muxes wherever the previous mode had put them.
 *****************************************************************************/
 void time_series(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq) {
     (void)seq;
     const float     rtiaAndGain = (float)(uint32_t)((RTIA * 1.5) / INST_AMP_GAIN);
-    const uint32_t  period      = 16000000 / TS_RATE_HZ;
+    const uint32_t  period      = 16000000 / ts_rate_hz;
     static uint32_t last_deadline;
     meas_layout_t   lay   = { 0, 0, 0 };
     float           sum   = 0.0f;
@@ -2591,6 +2608,7 @@ static void fmt_value(char *out, fixed32_t v) {
 
         m [i=<samples>] [v=<samples>] [s=<us>] [a=<us>] [w=0|1|2] [p=0|1]
           [k=<samples>] [g=<samples>] [j=<samples>] [e=<samples>] [x=<mV>] [f=<Hz>]
+          [t=<lines a second>]
 
     i   TIA (drive current) samples per measurement (default 64 = 0.4 ms)
     v   AN_A (voltage pair) samples per measurement (default 192 = 1.2 ms)
@@ -2614,9 +2632,11 @@ static void fmt_value(char *out, fixed32_t v) {
     q   1: frames print no values (only '#PROF' with p=1), for timing tests
     f   imaging (and time series) excitation frequency in Hz, 5000 to 35000 in
         steps of 5000 (default 25000, FREQ; fw 2.10.0). Applies from the next frame.
+    t   time series lines a second, 1 to 500 (default 100; fw 2.15.0, 25 before).
+        Each line is the mean of the measurements made in its 1/t s.
 
     Prints the settings after any change, or on a bare 'm':
-        #MEAS i=32 v=64 s=0 a=0 w=2 p=0 q=0 k=8 g=4 j=8 e=8 x=800 f=25000 fs=160000
+        #MEAS i=32 v=64 s=0 a=0 w=2 p=0 q=0 k=8 g=4 j=8 e=8 x=800 f=25000 t=100 fs=160000
     Settings last until reset. Errors print one '#ERR m ...' line and change
     nothing. Neither line contains ':', so imaging parsers ignore them.
 *****************************************************************************/
@@ -2627,7 +2647,8 @@ static void meas_config(const char *args) {
     uint32_t    win  = meas_win;
     uint32_t    k = meas_k, g = meas_g, j = meas_j, e = meas_e, x = meas_x_mv;
     uint32_t    f = meas_f_hz;
-    char        line[136];
+    uint32_t    t = ts_rate_hz;
+    char        line[144];
     const char *p = args;
 
     while (*p) {
@@ -2652,7 +2673,8 @@ static void meas_config(const char *args) {
             continue;
         }
         if ((p[0] == 'i' || p[0] == 'v' || p[0] == 's' || p[0] == 'a' || p[0] == 'k' ||
-             p[0] == 'g' || p[0] == 'j' || p[0] == 'e' || p[0] == 'x' || p[0] == 'f') && p[1] == '=') {
+             p[0] == 'g' || p[0] == 'j' || p[0] == 'e' || p[0] == 'x' || p[0] == 'f' ||
+             p[0] == 't') && p[1] == '=') {
             unsigned long v = strtoul(p + 2, &end, 10);
             if (end == p + 2) { PRINT("#ERR m bad number\r\n"); return; }
             if      (p[0] == 'i') ni   = v;
@@ -2664,11 +2686,12 @@ static void meas_config(const char *args) {
             else if (p[0] == 'j') j    = v;
             else if (p[0] == 'e') e    = v;
             else if (p[0] == 'f') f    = v;
+            else if (p[0] == 't') t    = v;
             else                  x    = v;
             p = end;
             continue;
         }
-        PRINT("#ERR m arguments are i=, v=, s=, a=, w=0|1|2, p=0|1, q=0|1, k=, g=, j=, e=, x=, f=\r\n");
+        PRINT("#ERR m arguments are i=, v=, s=, a=, w=0|1|2, p=0|1, q=0|1, k=, g=, j=, e=, x=, f=, t=\r\n");
         return;
     }
     if (ni < MEAS_PERIOD || ni > MEAS_N_MAX || (ni % MEAS_PERIOD) ||
@@ -2686,6 +2709,10 @@ static void meas_config(const char *args) {
         PRINT("#ERR m f must be 5000 to 35000 in steps of 5000 (Hz)\r\n");
         return;
     }
+    if (t < TS_RATE_MIN || t > TS_RATE_MAX) {
+        PRINT("#ERR m t must be 1 to 500 (time series lines a second)\r\n");
+        return;
+    }
     if (meas_total(ni, nv, a_us, k, g, j) > RAW_MAX_SAMPLES) {
         PRINT("#ERR m k + i + g + a*0.16 + j + v must be at most 2048 samples\r\n");
         return;
@@ -2696,12 +2723,13 @@ static void meas_config(const char *args) {
     meas_win = win;
     meas_k = k;  meas_g = g;  meas_j = j;  meas_e = e;  meas_x_mv = x;
     meas_f_hz = f;                  /* used from the next frame (meas_drive_ready) */
-    sprintf(line, "#MEAS i=%lu v=%lu s=%lu a=%lu w=%lu p=%d q=%d k=%lu g=%lu j=%lu e=%lu x=%lu f=%lu fs=%d\r\n",
+    ts_rate_hz = t;
+    sprintf(line, "#MEAS i=%lu v=%lu s=%lu a=%lu w=%lu p=%d q=%d k=%lu g=%lu j=%lu e=%lu x=%lu f=%lu t=%lu fs=%d\r\n",
             (unsigned long)meas_ni, (unsigned long)meas_nv,
             (unsigned long)meas_s_us, (unsigned long)meas_a_us, (unsigned long)meas_win,
             (int)meas_prof, (int)meas_quiet, (unsigned long)meas_k, (unsigned long)meas_g,
             (unsigned long)meas_j, (unsigned long)meas_e, (unsigned long)meas_x_mv,
-            (unsigned long)meas_f_hz, RAW_FS);
+            (unsigned long)meas_f_hz, (unsigned long)ts_rate_hz, RAW_FS);
     PRINT(line);
 }
 

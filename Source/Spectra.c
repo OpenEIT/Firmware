@@ -204,6 +204,24 @@ static uint32_t meas_tab_f;         /* frequency the tables hold, 0 = not built 
 static meas_wconst_t bis_wc;        /* window constants of the spectroscopy table */
 static uint32_t raw_f_hz = FREQ;    /* drive frequency in mode h, from 'r f=' or 'm f=' */
 
+/* Drive current in amperes (fw 2.11.0). The TIA reading is in ADC codes; to  */
+/* turn it into amperes the firmware drives a small known voltage through    */
+/* the on-board calibration resistor (RCAL) and reads the TIA the same way:  */
+/*   I = (TIA amplitude / TIA amplitude through RCAL) * V_cal / RCAL         */
+/* so neither RTIA nor the ADC's volts per code is needed, only RCAL and the */
+/* generator's voltage, which its own loop holds across RCAL. CAL_X_CODE is  */
+/* small because RTIA (33 kOhm) is large: 9.38 mV / 1 kOhm = 9.4 uA, about   */
+/* 0.31 V at the TIA output. The result depends on the frequency (the TIA's  */
+/* gain falls with it), so it is kept with the frequency it was made at and  */
+/* made again when that changes.                                             */
+#define CAL_X_CODE         24
+#define CAL_W_US           2000     /* switch to RCAL to the first sample        */
+#define CAL_PEAK_MAX       30000    /* TIA samples beyond this: saturated        */
+static uint32_t      cal_f_hz;      /* frequency of the last calibration, 0 none */
+static float         cal_tia;       /* TIA amplitude through RCAL, codes         */
+static int32_t       cal_peak;      /* largest |sample| of that capture          */
+static meas_wconst_t cal_wc;        /* window constants for cal and ch=i         */
+
 /* UART Handle */
 ADI_UART_HANDLE      hUartDevice;
 ADI_AFE_DEV_HANDLE   hDevice;
@@ -269,6 +287,10 @@ static inline uint32_t wavegen_fcw(uint32_t f_hz) {
     return (uint32_t)(((uint64_t)f_hz << 26) / 16000000);
 }
 static void             bis_window_build        (uint32_t f_hz);
+static void             tone_window_build       (uint32_t f_hz, uint32_t n, meas_wconst_t *c);
+static _Bool            cal_run                 (void);
+static float            cal_current_ua          (float amp_codes);
+static void             fmt_milli               (char *out, float x);
 static float            bis_power               (uint32_t adc_cfg);
 static void             print_long              (const char *s);
 
@@ -1768,7 +1790,7 @@ static _Bool parse_el4(const char **pp, int16_t *out) {
     scope can look at that setting for as long as needed. In h, i indexes
     the 32-electrode table; el= is the usual way to choose.
 
-        r [i=<index>] [ch=v|i|b] [n=<samples>] [w=<us>] [el=A+,A-,V+,V-] [adc=<cfg>]
+        r [i=<index>] [ch=v|i|b|cal] [n=<samples>] [w=<us>] [el=A+,A-,V+,V-] [adc=<cfg>]
           [pre=A+,A-,V+,V-] [pw=<us>] [f=<Hz>]
 
     i   measurement index in the mode's electrode table (default 0)
@@ -1783,6 +1805,12 @@ static _Bool parse_el4(const char **pp, int16_t *out) {
         a reading depends on where the muxes were before
     ch  v: AN_A, the voltage pair after the in-amp (default)
         i: TIA, the drive current
+        b: one imaging measurement (TIA block then AN_A block)
+        cal: the drive through the on-board RCAL at a small known voltage
+           (fw 2.11.0), no electrodes; prints BIS_N TIA samples and the
+           calibration. ch=i and ch=b make one first when the frequency
+           has changed, and their header gives the drive current, i_ua=
+           (peak, microamperes).
     n   number of samples at 160 kSPS, 1 to 2048 (default 1024)
     f   drive frequency in Hz, 100 to 79000, mode h only (fw 2.9.2). It
         stays until the next f= or until h is left (every other mode drives
@@ -1803,7 +1831,7 @@ static void raw_capture(int16_t mode, const char *args) {
     static const char letters[] = "?abcdefgh";
     uint32_t    n_el  = (mode == 3) ? 8 : (mode == 4) ? 16 : (mode == 5 || mode == 8) ? 32 : 0;
     uint32_t    index = 0, n = 1024, w = 0, adc = 0, pw = 2000;
-    _Bool       tia   = false, both = false, own_el = false, own_pre = false;
+    _Bool       tia   = false, both = false, own_el = false, own_pre = false, cal = false;
     int16_t     el[4], pre[4];
     char        line[TX_CHUNK + 16];
     const char *p = args;
@@ -1822,10 +1850,15 @@ static void raw_capture(int16_t mode, const char *args) {
             continue;
         }
         if (p[0] == 'c' && p[1] == 'h' && p[2] == '=') {
+            if (p[3] == 'c' && p[4] == 'a' && p[5] == 'l') {
+                cal = true;
+                p += 6;
+                continue;
+            }
             if      (p[3] == 'i') tia = true;
             else if (p[3] == 'v') tia = false;
             else if (p[3] == 'b') both = true;
-            else { PRINT("#ERR raw ch must be v, i or b\r\n"); return; }
+            else { PRINT("#ERR raw ch must be v, i, b or cal\r\n"); return; }
             p += 4;
             continue;
         }
@@ -1887,6 +1920,10 @@ static void raw_capture(int16_t mode, const char *args) {
         PRINT("#ERR raw ch=b measures at the imaging frequency (m f=), not f=\r\n");
         return;
     }
+    if (cal && (both || adc || own_el || own_pre)) {
+        PRINT("#ERR raw ch=cal takes only f=\r\n");
+        return;
+    }
     if (mode != 8 || both) {            /* imaging drive and tables, as a frame has them */
         meas_drive_ready();
         raw_f_hz = meas_f_hz;
@@ -1901,6 +1938,37 @@ static void raw_capture(int16_t mode, const char *args) {
                    >> BITP_AFE_AFE_FIFO_CFG_DATA_FIFO_SOURCE_SEL;
     adi_AFE_SetDataFifoSource(hDevice, ADI_AFE_DATA_FIFO_SOURCE_ADC);
     adi_AFE_SetDmaRxBufferMaxSize(hDevice, 1024, 1024);
+
+    /* fw 2.11.0: the drive-current calibration, for ch=cal, and before ch=i */
+    /* or ch=b when there is none at this frequency yet                      */
+    _Bool cal_ok = (cal_f_hz == raw_f_hz);
+    if (cal || ((tia || both) && !adc && !cal_ok)) {
+        cal_ok = cal_run();
+        if (both) {
+            meas_window_build();                /* cal_run used meas_wcs */
+        }
+    }
+    if (cal) {
+        adi_AFE_SetDmaRxBufferMaxSize(hDevice, 1024, 0);
+        adi_AFE_SetDataFifoSource(hDevice, (ADI_AFE_DATA_FIFO_SOURCE_TYPE)src);
+        if (!cal_ok) {
+            sprintf(line, "#ERR raw calibration failed (peak %ld codes)\r\n", (long)cal_peak);
+            PRINT(line);
+            return;
+        }
+        char hdr[200], v1[16], v2[16], v3[16];
+        fmt_milli(v1, (float)CAL_X_CODE * (float)DAC_LSB_SIZE);
+        fmt_milli(v2, cal_current_ua(cal_tia));
+        fmt_milli(v3, cal_current_ua(1000.0f));
+        sprintf(hdr, "#RAW fw=%s mode=%c i=0 el=-1,-1,-1,-1 ch=RCAL fs=%d f=%d n=%d w=%d "
+                     "rcal=%d vcal_mv=%s tia=%ld peak=%ld i_ua=%s ua_per_kcode=%s\r\n",
+                FW_VERSION, letters[mode], RAW_FS, (int)raw_f_hz, BIS_N, CAL_W_US,
+                RCAL, v1, (long)(cal_tia + 0.5f), (long)cal_peak, v2, v3);
+        print_long(hdr);
+        n = BIS_N;
+        memmove(raw_buf, &raw_buf[BIS_K], BIS_N * sizeof raw_buf[0]);
+    }
+    else {
 
     if (own_pre) {                              /* history test: hold pre first */
         set_electrodes(pre);
@@ -1932,27 +2000,48 @@ static void raw_capture(int16_t mode, const char *args) {
         return;
     }
 
-    char hdr[180];
+    /* drive current amplitude, uA peak (fw 2.11.0) */
+    char iua[24] = "";
+    if ((tia || both) && !adc && cal_ok) {
+        float amp;
+        if (both) {
+            float pw_i = (meas_win == 0) ? meas_power(&raw_buf[lay.i0], meas_ni)
+                       : meas_power_win(&raw_buf[lay.i0], meas_ni, &meas_wcs[0], &meas_wc_i, meas_win == 2);
+            amp = 2.0f * sqrtf(pw_i) / 32767.0f;
+        }
+        else {
+            meas_wconst_t wc;
+            tone_window_build(raw_f_hz, n, &wc);
+            amp = 2.0f * sqrtf(meas_power_win(raw_buf, n, meas_wcs, &wc, true)) / 32767.0f;
+            meas_wtab_ni = 0;
+            meas_wtab_nv = 0;
+        }
+        strcpy(iua, " i_ua=");
+        fmt_milli(iua + 6, cal_current_ua(amp));
+    }
+
+    char hdr[200];
     int  k = sprintf(hdr, "#RAW fw=%s mode=%c i=%lu el=%d,%d,%d,%d ch=%s fs=%d f=%d n=%lu w=%lu ",
                      FW_VERSION, letters[mode], (unsigned long)index, e[0], e[1], e[2], e[3],
                      both ? "TIA+AN_A" : adc ? "ADC" : tia ? "TIA" : "AN_A", RAW_FS, (int)raw_f_hz, (unsigned long)n, (unsigned long)w);
     if (both) {
-        sprintf(hdr + k, "i0=%lu ni=%lu v0=%lu nv=%lu rtia=%d gain=%u.%03u\r\n",
+        sprintf(hdr + k, "i0=%lu ni=%lu v0=%lu nv=%lu rtia=%d gain=%u.%03u%s\r\n",
                 (unsigned long)lay.i0, (unsigned long)meas_ni, (unsigned long)lay.v0,
                 (unsigned long)meas_nv, RTIA, (unsigned)(INST_AMP_GAIN * 1000 + 0.5) / 1000,
-                (unsigned)(INST_AMP_GAIN * 1000 + 0.5) % 1000);
+                (unsigned)(INST_AMP_GAIN * 1000 + 0.5) % 1000, iua);
     }
     else if (adc) {
         sprintf(hdr + k, "adc=0x%03lx\r\n", (unsigned long)adc);
     }
     else if (tia) {
-        sprintf(hdr + k, "rtia=%d\r\n", RTIA);
+        sprintf(hdr + k, "rtia=%d%s\r\n", RTIA, iua);
     }
     else {
         unsigned g = (unsigned)(INST_AMP_GAIN * 1000 + 0.5);
         sprintf(hdr + k, "gain=%u.%03u\r\n", g / 1000, g % 1000);
     }
     print_long(hdr);
+    }   /* not ch=cal */
 
     /* Data: one line, sent in pieces that fit the TX buffer */
     int len = sprintf(line, "#RAWDATA ");
@@ -2253,24 +2342,24 @@ static void wavegen_set(uint32_t f_hz) {
     while (DWT->CYCCNT - t0 < wait) { }
 }
 
-/* Hann window x DFT table at f_hz for BIS_N samples, into meas_wcs, with   */
-/* its constants in bis_wc: as meas_window_one, for any frequency. The cos  */
+/* Hann window x DFT table at f_hz for n samples, into meas_wcs, with its   */
+/* constants in c: as meas_window_one, for any frequency. The cos           */
 /* and sin, and the Hann cosine, come from Q30 rotations (two integer       */
 /* multiplies per step) rather than a cosf per sample, so a table takes a   */
 /* few ms. Any small table error is the same for the current and the        */
 /* voltage block, so it cancels in their ratio.                             */
-static void bis_window_build(uint32_t f_hz) {
+static void tone_window_build(uint32_t f_hz, uint32_t n_s, meas_wconst_t *c) {
     const double  two_pi = 6.283185307179586;
     const double  q30    = 1073741824.0;
     const int32_t ca = (int32_t)(cos(two_pi * f_hz / RAW_FS) * q30);
     const int32_t sa = (int32_t)(sin(two_pi * f_hz / RAW_FS) * q30);
-    const int32_t cb = (int32_t)(cos(two_pi / BIS_N) * q30);
-    const int32_t sb = (int32_t)(sin(two_pi / BIS_N) * q30);
+    const int32_t cb = (int32_t)(cos(two_pi / n_s) * q30);
+    const int32_t sb = (int32_t)(sin(two_pi / n_s) * q30);
     int32_t tx = 1 << 30, ty = 0;                   /* tone: cos, sin of 2 pi f k / fs */
     int32_t hx = 1 << 30, hy = 0;                   /* Hann: cos, sin of 2 pi k / n    */
     int64_t wsum = 0, k0c = 0, k0s = 0, k1c = 0, k1s = 0;
 
-    for (int32_t k = 0; k < BIS_N; k++) {
+    for (int32_t k = 0; k < (int32_t)n_s; k++) {
         int32_t q = (32768 - (hx >> 15)) >> 1;      /* 0.5 - 0.5 cos, Q15 */
         if (q > 32767) {
             q = 32767;
@@ -2282,8 +2371,8 @@ static void bis_window_build(uint32_t f_hz) {
         wsum += q;
         k0c  += wc;
         k0s  += ws;
-        k1c  += (int64_t)(2 * k - (BIS_N - 1)) * wc;    /* 2 (k - kc) w cos */
-        k1s  += (int64_t)(2 * k - (BIS_N - 1)) * ws;
+        k1c  += (int64_t)(2 * k - ((int32_t)n_s - 1)) * wc;    /* 2 (k - kc) w cos */
+        k1s  += (int64_t)(2 * k - ((int32_t)n_s - 1)) * ws;
 
         int32_t nx = (int32_t)(((int64_t)tx * ca - (int64_t)ty * sa) >> 30);
         ty = (int32_t)(((int64_t)tx * sa + (int64_t)ty * ca) >> 30);
@@ -2292,14 +2381,18 @@ static void bis_window_build(uint32_t f_hz) {
         hy = (int32_t)(((int64_t)hx * sb + (int64_t)hy * cb) >> 30);
         hx = nx;
     }
-    const double n   = BIS_N;
+    const double n   = n_s;
     const double skk = n * (n * n - 1.0) / 12.0;    /* sum (k - kc)^2 */
     const double w   = (double)wsum / 32768.0;
-    bis_wc.pc     = (float)((double)k0c / n);
-    bis_wc.ps     = (float)((double)k0s / n);
-    bis_wc.qc     = (float)((double)k1c / (4.0 * skk));
-    bis_wc.qs     = (float)((double)k1s / (4.0 * skk));
-    bis_wc.inv_w2 = (float)(1.0 / (w * w));
+    c->pc     = (float)((double)k0c / n);
+    c->ps     = (float)((double)k0s / n);
+    c->qc     = (float)((double)k1c / (4.0 * skk));
+    c->qs     = (float)((double)k1s / (4.0 * skk));
+    c->inv_w2 = (float)(1.0 / (w * w));
+}
+
+static void bis_window_build(uint32_t f_hz) {
+    tone_window_build(f_hz, BIS_N, &bis_wc);
 }
 
 /* Power at the spectroscopy frequency of BIS_N raw samples from one ADC    */
@@ -2313,6 +2406,75 @@ static float bis_power(uint32_t adc_cfg) {
         return 0.0f;
     }
     return meas_power_win(&raw_buf[BIS_K], BIS_N, meas_wcs, &bis_wc, true);
+}
+
+/******************************************************************************
+    Drive-current calibration (fw 2.11.0), at raw_f_hz: the generator at
+    CAL_X_CODE, the switch matrix on RCAL (as the original bipolar sequences
+    and the SDK's calibrations set it), BIS_N TIA samples after BIS_K, then
+    back to the electrodes and the 'm x=' amplitude. Leaves the TIA amplitude
+    (codes) in cal_tia and the frequency in cal_f_hz. Uses raw_buf and
+    meas_wcs, so imaging rebuilds its tables afterwards. Needs the data FIFO
+    on raw ADC codes (raw_fifo_begin, or as raw_capture sets it).
+*****************************************************************************/
+static _Bool cal_run(void) {
+    const uint32_t f = raw_f_hz;
+
+    cal_f_hz = 0;
+    pADI_AFE->AFE_CFG &= ~BITM_AFE_AFE_CFG_WAVEGEN_EN;
+    pADI_AFE->AFE_WG_FCW       = wavegen_fcw(f);
+    pADI_AFE->AFE_WG_AMPLITUDE = CAL_X_CODE;
+    pADI_AFE->AFE_CFG |= BITM_AFE_AFE_CFG_WAVEGEN_EN;
+    tone_window_build(f, BIS_N, &cal_wc);
+
+    seq_raw[1] = 0x86008811;    /* DMUX = 1, PMUX = 1 (RCAL0), NMUX = 8, TMUX = 8 (RCAL1) */
+    seq_raw[2] = 0xA0000002;    /* AFE_ADC_CFG: TIA */
+    seq_raw[3] = CAL_W_US * 16;
+    seq_raw[6] = (BIS_K + BIS_N + 32) * RAW_CLKS_PER_SMP;
+    ADI_AFE_RESULT_TYPE res = adi_AFE_RunSequence(hDevice, seq_raw, raw_buf, BIS_K + BIS_N);
+    seq_raw[1] = 0x86007788;    /* the sequence itself ends on the electrodes again */
+
+    wavegen_set(f);             /* back to the 'm x=' amplitude */
+    meas_wtab_ni = 0;           /* meas_wcs now holds the calibration table */
+    meas_wtab_nv = 0;
+    if (ADI_AFE_SUCCESS != res) {
+        return false;
+    }
+    cal_peak = 0;
+    for (uint32_t k = BIS_K; k < BIS_K + BIS_N; k++) {
+        int32_t v = (int32_t)raw_buf[k] - 0x8000;
+        if (v < 0) {
+            v = -v;
+        }
+        if (v > cal_peak) {
+            cal_peak = v;
+        }
+    }
+    cal_tia = 2.0f * sqrtf(meas_power_win(&raw_buf[BIS_K], BIS_N, meas_wcs, &cal_wc, true)) / 32767.0f;
+    if (cal_tia <= 0.0f || cal_peak > CAL_PEAK_MAX) {
+        return false;
+    }
+    cal_f_hz = f;
+    return true;
+}
+
+/* Peak drive current in uA for a TIA amplitude in codes, from the last      */
+/* calibration (cal_run at the same frequency); 0 if there is none.          */
+static float cal_current_ua(float amp_codes) {
+    if (!cal_f_hz || cal_tia <= 0.0f) {
+        return 0.0f;
+    }
+    return amp_codes / cal_tia * ((float)CAL_X_CODE * (float)DAC_LSB_SIZE) / (float)RCAL * 1000.0f;
+}
+
+/* x with three decimals, e.g. "2.951" (no float printf in this build) */
+static void fmt_milli(char *out, float x) {
+    if (x < 0.0f) {
+        *out++ = '-';
+        x = -x;
+    }
+    uint32_t m = (uint32_t)(x * 1000.0f + 0.5f);
+    sprintf(out, "%lu.%03lu", (unsigned long)(m / 1000u), (unsigned long)(m % 1000u));
 }
 
 /******************************************************************************

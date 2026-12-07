@@ -111,7 +111,7 @@ m v=96
 #### `r`: raw ADC capture
 
 ```
-r [el=A+,A-,V+,V-] [i=<index>] [ch=v|i|b] [n=<samples>] [w=<us>] [f=<Hz>]
+r [el=A+,A-,V+,V-] [i=<index>] [ch=v|i|b|cal] [n=<samples>] [w=<us>] [f=<Hz>]
   [adc=<input>] [pre=A+,A-,V+,V-] [pw=<us>]
 ```
 
@@ -121,7 +121,7 @@ Captures raw ADC samples of one electrode setting. In the imaging modes (`c`, `d
 |---|---|---|---|
 | `el` | entry `i` | four electrodes 0–31 | Electrodes A+, A− (drive) and V+, V− (sense). For example `el=0,16,14,14` puts both sense inputs on one electrode |
 | `i` | 0 | an index into the mode's electrode table | Electrode setting to use when `el` isn't given. In `h` it indexes the 32-electrode table |
-| `ch` | `v` | `v`, `i`, `b` | `v` the voltage, `i` the drive current, `b` one imaging measurement exactly as a frame makes it (current block then voltage block, with the `m` settings) |
+| `ch` | `v` | `v`, `i`, `b`, `cal` | `v` the voltage, `i` the drive current, `b` one imaging measurement exactly as a frame makes it (current block then voltage block, with the `m` settings), `cal` the drive-current calibration (fw 2.11.0, below; takes only `f=`) |
 | `n` | 1024 | 1–2048 | Samples at 160 kSPS (not with `ch=b`, which takes the `m` block lengths) |
 | `w` | 0 | 0–1000000 | Microseconds from the electrode switch to the first sample. 0 shows the settling after the switch |
 | `f` | imaging frequency | 100–79000 | Mode `h` only (fw 2.9.2): excitation frequency in Hz. It stays until the next `f=` or until another mode is chosen. Not with `ch=b` |
@@ -137,7 +137,17 @@ r el=0,16,4,2 ch=v n=8
 #RAWDATA 569,654,440,329,640,222,472,577
 ```
 
-With `ch=i` the header gives `rtia=` instead of `gain=`; with `ch=b` it also gives where each block starts and its length (`i0= ni= v0= nv=`). Errors print one `#ERR raw ...` line.
+With `ch=i` the header gives `rtia=` instead of `gain=`; with `ch=b` it also gives where each block starts and its length (`i0= ni= v0= nv=`). Since fw 2.11.0 both also give `i_ua=`, the drive current in microamperes (peak), calibrated as below. Errors print one `#ERR raw ...` line.
+
+**Drive current in amperes (fw 2.11.0).** The current input reads in ADC codes, and its scale changes with frequency, so the codes alone don't give amperes. `r ch=cal` drives a small known voltage (9.38 mV peak) through the board's 1 kΩ calibration resistor, away from the electrodes, and reads the current input the same way: 9.38 µA gives a known number of codes. Any later current reading at the same frequency converts to amperes by that ratio, without needing the current resistor's value or the ADC's volts per code. `ch=i` and `ch=b` run this calibration by themselves the first time at each frequency (it takes about 20 ms) and print `i_ua=`; the dashboard's Raw tab shows it. `ch=cal` prints the calibration and its 2000 samples:
+
+```
+r ch=cal
+#RAW fw=2.11.0 mode=h i=0 el=-1,-1,-1,-1 ch=RCAL fs=160000 f=25000 n=2000 w=2000 rcal=1000 vcal_mv=9.377 tia=5811 peak=10466 i_ua=9.377 ua_per_kcode=1.614
+#RAWDATA ...                     (2000 samples)
+```
+
+`tia=` is the amplitude in codes, `peak=` the largest sample (including the input's offset; above 30000 the calibration is refused as saturated), and `ua_per_kcode=` the microamperes per 1000 codes of amplitude at that frequency. The accuracy rests on the calibration resistor and the generator's small-signal amplitude, probably within a few percent. On the saline phantom at the defaults (25 kHz, 800 mV), the drive current is about 4.4 µA peak (3.1 µA rms).
 
 #### What the board prints
 
@@ -173,6 +183,8 @@ This mode measures impedance magnitude at each of these frequencies in turn, the
 `200, 500, 800, 1000, 2000, 5000, 8000, 10000, 15000, 20000, 30000, 40000, 50000, 65000, 70000` Hz
 
 The list is `multifrequency[]` in `Source/modes.h`.
+
+Spectroscopy values are not corrected for the frequency response of the current input. Its scale falls with frequency (measured with `r ch=cal`: about 840 codes per µA at 10 kHz, 620 at 25 kHz and 240 at 50 kHz), so part of the rise of the values with frequency comes from the board rather than the load.
 
 Since fw 2.9.0 each frequency is measured the way imaging measures 25 kHz: 12.5 ms of raw ADC samples of the drive current, then of the voltage, each through a Hann-windowed DFT at that frequency on the processor. The multiplexers are on the same fixed setting as the time series. A sweep takes about 0.8-1.0 s. Before fw 2.9.1 the list had 60 kHz in place of 65 kHz. On the current boards an internal tone close to 60 kHz on the voltage input made that point vary by tens of percent between sweeps, so it moved to 65 kHz. The tone stays near 60 kHz whatever the excitation frequency, but at times the 40-50 kHz points also spread by a few percent; the cause is not yet known.
 

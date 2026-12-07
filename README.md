@@ -39,7 +39,7 @@ After a reset, the board prints `OpenEIT` and starts in **16-electrode imaging**
 | `e` | **32-electrode imaging** (tetrapolar) | 896 measurements per frame |
 | `f` | Bipolar imaging (16 electrodes) | Two-wire measurements |
 | `g` | Bipolar time series | Two-wire time series |
-| `h` | **Raw capture** (fw 2.8.0) | Nothing on its own. Each `r` command captures one measurement at once and prints its raw ADC samples; the electrodes and the excitation stay on afterwards (for a scope). The dashboard's Raw tab uses it |
+| `h` | **Raw capture** (fw 2.8.0) | Nothing on its own. Each `r` command captures one measurement at once and prints its raw ADC samples; the electrodes and the excitation stay on afterwards (for a scope). `r f=<Hz>` (fw 2.9.2) sets the excitation frequency, 100 to 79000 Hz, until the next `f=` or until another mode is chosen. The dashboard's Raw tab uses it |
 | `v` | *Status query* | Prints the status line (below) without changing mode |
 | `u` | *Firmware update* | Replies `#BOOTLOADER` and hands over to the serial bootloader. See [bootloader/README.md](bootloader/README.md) |
 
@@ -66,6 +66,8 @@ The excitation frequency for imaging and time series is set by `FREQ` in `Source
 
 This mode measures the impedance between one set of electrodes over and over, so you can watch it change over time. It uses a 4-wire (tetrapolar) measurement. Connect the electrodes in this order: **A+, V+, V−, A−**. A+ and A− carry the current, and V+ and V− sense the voltage.
 
+Since fw 2.9.0 it measures the same way imaging does: raw ADC samples of the drive current and then of the voltage, reduced on the processor, with the `m` settings. The electrode multiplexers are set to one fixed setting (measurement 0 of the 16-electrode table), so they are in the same state every time. The board prints a steady 25 lines a second (`TS_RATE_HZ` in `Source/Spectra.c`), each the mean of the measurements made in its 40 ms.
+
 <p align="center">
 	<img src="images/timeseriesexample.png" height="300">
 </p>
@@ -74,9 +76,11 @@ This mode measures the impedance between one set of electrodes over and over, so
 
 This mode measures impedance magnitude at each of these frequencies in turn, then starts the cycle again:
 
-`200, 500, 800, 1000, 2000, 5000, 8000, 10000, 15000, 20000, 30000, 40000, 50000, 60000, 70000` Hz
+`200, 500, 800, 1000, 2000, 5000, 8000, 10000, 15000, 20000, 30000, 40000, 50000, 65000, 70000` Hz
 
 The list is `multifrequency[]` in `Source/modes.h`.
+
+Since fw 2.9.0 each frequency is measured the way imaging measures 25 kHz: 12.5 ms of raw ADC samples of the drive current, then of the voltage, each through a Hann-windowed DFT at that frequency on the processor. The multiplexers are on the same fixed setting as the time series. A sweep takes about 0.8-1.0 s. Before fw 2.9.1 the list had 60 kHz in place of 65 kHz. On the current boards an internal tone close to 60 kHz on the voltage input made that point vary by tens of percent between sweeps, so it moved to 65 kHz. The tone stays near 60 kHz whatever the excitation frequency, but at times the 40-50 kHz points also spread by a few percent; the cause is not yet known.
 
 <p align="center">
 	<img src="images/spectrums.png" height="400">

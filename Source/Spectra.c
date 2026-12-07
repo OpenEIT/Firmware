@@ -184,6 +184,22 @@ static const int16_t meas_sin[MEAS_PERIOD] = {
          0,  27245,  30273,   6393, -23170, -32137, -12539,  18204,
      32767,  18204, -12539, -32137, -23170,   6393,  30273,  27245 };
 
+/* Time series and spectroscopy (fw 2.9.0): the imaging method on one fixed */
+/* electrode setting, measurement 0 of the TS_EL_N-electrode table, so the  */
+/* muxes are in a known state. Time series prints TS_RATE_HZ lines a second, */
+/* each the mean of the measurements in its period. Spectroscopy takes      */
+/* BIS_N samples of each input per frequency (12.5 ms, as the hardware DFT  */
+/* took 13 ms) after dropping BIS_K.                                         */
+#define TS_EL_N            16
+#define TS_RATE_HZ         25
+#define BIS_N              2000
+#define BIS_K              16
+#if (BIS_N + BIS_K > RAW_MAX_SAMPLES) || (BIS_N > RAW_MAX_SAMPLES)
+#error "spectroscopy blocks must fit raw_buf and meas_wcs"
+#endif
+static meas_wconst_t bis_wc;        /* window constants of the spectroscopy table */
+static uint32_t raw_f_hz = FREQ;    /* drive frequency in mode h, from 'r f=' */
+
 /* UART Handle */
 ADI_UART_HANDLE      hUartDevice;
 ADI_AFE_DEV_HANDLE   hDevice;
@@ -219,7 +235,6 @@ void                    bioimpedance_spectroscopy     (ADI_AFE_DEV_HANDLE  hDevi
 void                    init_GPIO_ports         (void);
 fixed32_t               calculate_bipolar_magnitude     (q31_t magnitude_rcal, q31_t magnitude_z);
 void                    init_mode_tetramux        (void);
-void                    init_mode_bis             (void);
 void                    init_mode_bipolar       (void);
 void                    time_series_bipolar(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq);
 fixed32_t               calculate_bipolar_magnitude     (q31_t magnitude_rcal, q31_t magnitude_z);
@@ -240,6 +255,12 @@ static float            meas_power_win          (const uint16_t *x, uint32_t n, 
 static void             meas_window_build       (void);
 static void             meas_drive_ready        (void);
 static void             fmt_value               (char *out, fixed32_t v);
+static uint32_t         raw_fifo_begin          (void);
+static void             raw_fifo_end            (uint32_t src);
+static float            meas_ratio              (const uint16_t *buf, const meas_layout_t *lay);
+static void             wavegen_set             (uint32_t f_hz);
+static void             bis_window_build        (uint32_t f_hz);
+static float            bis_power               (uint32_t adc_cfg);
 static void             print_long              (const char *s);
 
 int main(void)
@@ -325,7 +346,7 @@ int main(void)
         adi_AFE_UnInit(hDevice);
         PRINT("mode 2: bioimpedance spectroscopy\n");
         mode = 2;
-        init_mode_bis();
+        init_mode_tetramux();   /* fw 2.9.0: as imaging, with the mux pins set up */
         PRINT("end initialize\n");
         print_status(2);
       }
@@ -380,6 +401,7 @@ int main(void)
         print_status(8);
         init_mode_tetramux();
         meas_drive_ready();
+        raw_f_hz = FREQ;    /* init_mode_tetramux started the drive at FREQ */
       }
       else if (c == 'u' && solo)  // Firmware update: enter the UART bootloader
       {
@@ -852,74 +874,43 @@ void delay(uint32_t count)
 }
 
 /******************************************************************************
-    Main loop for tetrapolar bioimpedance spectroscopy
-
+    Bioimpedance spectroscopy (mode b), fw 2.9.0: the method imaging uses.
+    Per frequency: raw ADC samples of the drive current (TIA), then of the
+    voltage pair (AN_A), each reduced on the CPU by a Hann-windowed DFT at
+    that frequency (bis_power). Both blocks have the same length and window,
+    so the window's effect on a steady tone cancels in |V| / |I|, even at
+    200 Hz where a block holds 2.5 periods. The muxes are on the time series
+    electrodes (TS_EL_N, measurement 0), so they are in a known state.
+    Output as before: one "magnitudes:<f>;<value>" line per frequency.
+    Before 2.9.0 this used the hardware DFT and left the muxes as they were.
 *****************************************************************************/
 void bioimpedance_spectroscopy(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq) {
+    (void)seq;
+    (void)hDevice;
+    const float rtiaAndGain = (float)(uint32_t)((RTIA * 1.5) / INST_AMP_GAIN);
+    char        msg[MSG_MAXLEN_M2];
+    char        tmp[20];
+    fixed32_t   result;
 
-  int16_t             dft_results[DFT_RESULTS_COUNT];
-  q15_t               dft_results_q15[DFT_RESULTS_COUNT];
-  q31_t               dft_results_q31[DFT_RESULTS_COUNT];
-  q31_t               magnitude[DFT_RESULTS_COUNT / 2];
-  int8_t              j,k;
-  uint32_t            rtiaAndGain;
+    uint32_t src = raw_fifo_begin();
+    set_electrodes(electrode_entry(TS_EL_N, 0));
+    for (uint32_t j = 0; j < MULTIFREQUENCY_ARRAY_SIZE; j++) {
+        wavegen_set((uint32_t)multifrequency[j]);
+        bis_window_build((uint32_t)multifrequency[j]);
+        float pow_i = bis_power(0xA0000002);    /* AFE_ADC_CFG: TIA, the drive current */
+        float pow_v = bis_power(0xA0000208);    /* AFE_ADC_CFG: AN_A, the voltage pair */
 
-  for (j = 0; j < MULTIFREQUENCY_ARRAY_SIZE; j++)   /* Here we start an outer frequency loop. */
-  {
-    // seq_afe_fast_acmeasBioZ_4wire
-    /* recalculate FCW here, based on number in array. */
-    uint64_t FREQ_MOD = multifrequency[j];
-    uint32_t FCW_MOD  = ((uint32_t)(((uint64_t)FREQ_MOD << 26) / 16000000 + 0.5));
-
-    char                stringfrequency[MSG_MAXLEN_M2];
-    sprintf(stringfrequency, "%s;", stringfreqs[j]);
-    char                msg[MSG_MAXLEN_M2] = {0};
-
-    if (j >= MULTIFREQUENCY_ARRAY_SIZE) {  // reset J
-      j = 0;
+        /* magnitude = |V| / |I| * rtiaAndGain, in fixed32_t (4 fractional bits) */
+        float m = (pow_i > 0.0f) ? sqrtf(pow_v / pow_i) * rtiaAndGain * 16.0f + 0.5f : 0.0f;
+        result.full = (m < 2147483520.0f) ? (int32_t)m : INT32_MAX;
+        sprintf_fixed32(tmp, result);
+        sprintf(msg, "magnitudes:%s;%s \r\n", stringfreqs[j], tmp);
+        PRINT(msg);
     }
-
-    /* Update FCW in the sequence */
-    seq_afe_fast_acmeasBioZ_4wire[3] = SEQ_MMR_WRITE(REG_AFE_AFE_WG_FCW, FCW_MOD);
-    /* Update sine amplitude in the sequence */
-    seq_afe_fast_acmeasBioZ_4wire[4] = SEQ_MMR_WRITE(REG_AFE_AFE_WG_AMPLITUDE, SINE_AMPLITUDE);
-
-    /* Recalculate CRC in software for the AC measurement, because we changed   */
-    /* FCW and sine amplitude settings                                          */
-    adi_AFE_EnableSoftwareCRC(hDevice, true);
-
-    int max = 1; // do only 5  runs of each frequency. I am not successfully changing frequency.
-
-    for (k = 0; k < max ; k++)
-    {
-
-      fixed32_t           magnitude_result[DFT_RESULTS_COUNT / 2 - 1]={0};
-      if (ADI_AFE_SUCCESS != adi_AFE_RunSequence(hDevice, seq, (uint16_t *)dft_results, DFT_RESULTS_COUNT))
-      {
-        PRINT("Impedance Measurement FAILED");
-      }
-
-      /* Convert DFT results to 1.15 and 1.31 formats.  */
-      convert_dft_results(dft_results, dft_results_q15, dft_results_q31);
-
-      /* Magnitude calculation */
-      /* Use CMSIS function */
-      arm_cmplx_mag_q31(dft_results_q31, magnitude, DFT_RESULTS_COUNT / 2);
-
-      /* Calculate final magnitude value, calibrated with RTIA the gain of the instrumenation amplifier */
-      rtiaAndGain = (uint32_t)((RTIA * 1.5) / INST_AMP_GAIN);
-      magnitude_result[0] = calculate_magnitude(magnitude[1], magnitude[0], rtiaAndGain);
-
-      char                tmp[300] = {0};
-      sprintf(msg, "%s:", "magnitudes");
-      strcat(msg,stringfrequency);
-      sprintf_fixed32(tmp, magnitude_result[0]);
-      strcat(msg,tmp);
-    }
-
-    strcat(msg," \r\n");
-    PRINT(msg);
-  }
+    wavegen_set(FREQ);              /* back to the imaging frequency, exactly as init set it */
+    meas_wtab_ni = 0;               /* meas_wcs now holds spectroscopy tables: imaging and */
+    meas_wtab_nv = 0;               /* time series rebuild theirs on their next measurement */
+    raw_fifo_end(src);
 }
 
 /******************************************************************************
@@ -962,43 +953,61 @@ void time_series_bipolar(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq)
 }
 
 /******************************************************************************
-    Main loop for tetrapolar time series measurements.
-
+    Time series (mode a), fw 2.9.0: the imaging measurement (raw ADC samples
+    of the drive current then the voltage pair, DFT on the CPU, the 'm'
+    settings) repeated on one fixed electrode setting: measurement 0 of the
+    TS_EL_N-electrode table, so the muxes are always in a known state. Each
+    line is the mean of the measurements made in its 1/TS_RATE_HZ s, so lines
+    come at a steady TS_RATE_HZ. Before 2.9.0 this used the hardware DFT and
+    left the muxes wherever the previous mode had put them.
 *****************************************************************************/
 void time_series(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq) {
+    (void)seq;
+    const float     rtiaAndGain = (float)(uint32_t)((RTIA * 1.5) / INST_AMP_GAIN);
+    const uint32_t  period      = 16000000 / TS_RATE_HZ;
+    static uint32_t last_deadline;
+    meas_layout_t   lay   = { 0, 0, 0 };
+    float           sum   = 0.0f;
+    uint32_t        count = 0;
+    char            msg[24];
+    fixed32_t       result;
 
-    int16_t             dft_results[DFT_RESULTS_COUNT];
-    q15_t               dft_results_q15[DFT_RESULTS_COUNT];
-    q31_t               dft_results_q31[DFT_RESULTS_COUNT];
-    q31_t               magnitude[DFT_RESULTS_COUNT / 2];
-    fixed32_t           magnitude_result[DFT_RESULTS_COUNT / 2 - 1]={0};
-    uint32_t            rtiaAndGain;
+    uint32_t src = raw_fifo_begin();
+    adi_AFE_EnableSoftwareCRC(hDevice, false);  /* seq_meas carries its own CRC */
+    meas_drive_ready();
+    set_electrodes(electrode_entry(TS_EL_N, 0));
 
-    /* Calculate final magnitude value, calibrated with RTIA the gain of the instrumenation amplifier */
-    rtiaAndGain = (uint32_t)((RTIA * 1.5) / INST_AMP_GAIN);
-
-    char                msg[MSG_MAXLEN_M1] = {0};
-    char                tmp[300] = {0};
-    if (ADI_AFE_SUCCESS != adi_AFE_RunSequence(hDevice, seq, (uint16_t *)dft_results, DFT_RESULTS_COUNT))
-    {
-      PRINT("Impedance Measurement FAILED");
+    /* this line covers one period after the last one; after a pause (first */
+    /* line, a command, a slow print) the clock starts again from now       */
+    uint32_t now      = DWT->CYCCNT;
+    uint32_t deadline = last_deadline + period;
+    if ((uint32_t)(deadline - now) > period) {
+        deadline = now + period;
     }
+    do {
+        if (meas_run(raw_buf, &lay)) {
+            float r = meas_ratio(raw_buf, &lay);
+            if (r > 0.0f) {
+                sum += r;
+                count++;
+            }
+        }
+    } while ((int32_t)(DWT->CYCCNT - deadline) < 0);
+    last_deadline = deadline;
 
-    /* Convert DFT results to 1.15 and 1.31 formats.  */
-    convert_dft_results(dft_results, dft_results_q15, dft_results_q31);
+    adi_AFE_EnableSoftwareCRC(hDevice, true);
+    raw_fifo_end(src);
 
-    /* Magnitude calculation */
-    /* Use CMSIS function */
-    arm_cmplx_mag_q31(dft_results_q31, magnitude, DFT_RESULTS_COUNT / 2);
-
-    /* Calculate final magnitude value, calibrated with RTIA the gain of the instrumenation amplifier */
-    rtiaAndGain = (uint32_t)((RTIA * 1.5) / INST_AMP_GAIN);
-    magnitude_result[0] = calculate_magnitude(magnitude[1], magnitude[0], rtiaAndGain);
-    sprintf_fixed32(tmp, magnitude_result[0]);
-    strcat(msg,tmp);
-    strcat(msg," \r\n");
+    if (count == 0) {
+        PRINT("FAILED Impedance Measurement\r\n");
+        return;
+    }
+    /* magnitude = |V| / |I| * rtiaAndGain, in fixed32_t (4 fractional bits) */
+    float m = sum / (float)count * rtiaAndGain * 16.0f + 0.5f;
+    result.full = (m < 2147483520.0f) ? (int32_t)m : INT32_MAX;
+    sprintf_fixed32(msg, result);                   /* "%8d.%04d", as before */
+    strcat(msg, " \r\n");
     PRINT(msg);
-
 }
 
 
@@ -1342,75 +1351,6 @@ void init_mode_bipolar(void) {
     This initializes bioimpedance spectroscopy parameters.
 
 ****************************/
-void init_mode_bis(void) {
-
-   uint32_t            offset_code;
-   uint32_t            gain_code;
-
-    /* Initialize the AFE API */
-    if (ADI_AFE_SUCCESS != adi_AFE_Init(&hDevice))
-    {
-        FAIL("Init");
-    }
-
-    /* Set RCAL and RTIA values */
-    if (ADI_AFE_SUCCESS != adi_AFE_SetRcal(hDevice, RCAL))
-    {
-        FAIL("adi_AFE_SetRcal");
-    }
-    if (ADI_AFE_SUCCESS != adi_AFE_SetRtia(hDevice, RTIA))
-    {
-        FAIL("adi_AFE_SetTia");
-    }
-
-    /* AFE power up */
-    if (ADI_AFE_SUCCESS != adi_AFE_PowerUp(hDevice))
-    {
-        FAIL("adi_AFE_PowerUp");
-    }
-
-    /* Delay to ensure Vbias is stable */
-    delay(2000000);
-
-    /* Temp Channel Calibration */
-    if (ADI_AFE_SUCCESS != adi_AFE_TempSensChanCal(hDevice))
-    {
-        PRINT("adi_AFE_TempSensChanCal");
-    }
-
-    /* Auxiliary Channel Calibration */
-    if (ADI_AFE_SUCCESS != adi_AFE_AuxChanCal(hDevice))
-    {
-        PRINT("adi_AFE_AuxChanCal");
-    }
-
-    /* Excitation Channel Power-Up */
-    if (ADI_AFE_SUCCESS != adi_AFE_ExciteChanPowerUp(hDevice))
-    {
-        FAIL("adi_AFE_ExciteChanPowerUp");
-    }
-
-    /* TempCal results will be used to set the TIA calibration registers. These */
-    /* values will ensure the ratio between current and voltage is exactly 1.5  */
-    if (ADI_AFE_SUCCESS != adi_AFE_ReadCalibrationRegister(hDevice, ADI_AFE_CAL_REG_ADC_GAIN_TEMP_SENS, &gain_code))
-    {
-        FAIL("adi_AFE_ReadCalibrationRegister, gain");
-    }
-    if (ADI_AFE_SUCCESS != adi_AFE_WriteCalibrationRegister(hDevice, ADI_AFE_CAL_REG_ADC_GAIN_TIA, gain_code))
-    {
-        FAIL("adi_AFE_WriteCalibrationRegister, gain");
-    }
-    if (ADI_AFE_SUCCESS != adi_AFE_ReadCalibrationRegister(hDevice, ADI_AFE_CAL_REG_ADC_OFFSET_TEMP_SENS, &offset_code))
-    {
-        FAIL("adi_AFE_ReadCalibrationRegister, offset");
-    }
-    if (ADI_AFE_SUCCESS != adi_AFE_WriteCalibrationRegister(hDevice, ADI_AFE_CAL_REG_ADC_OFFSET_TIA, offset_code))
-    {
-        FAIL("adi_AFE_WriteCalibrationRegister, offset");
-    }
-
-
-}
 /***************************
     This initializes 32 electrode imaging parameters.
 
@@ -1821,7 +1761,7 @@ static _Bool parse_el4(const char **pp, int16_t *out) {
     the 32-electrode table; el= is the usual way to choose.
 
         r [i=<index>] [ch=v|i|b] [n=<samples>] [w=<us>] [el=A+,A-,V+,V-] [adc=<cfg>]
-          [pre=A+,A-,V+,V-] [pw=<us>]
+          [pre=A+,A-,V+,V-] [pw=<us>] [f=<Hz>]
 
     i   measurement index in the mode's electrode table (default 0)
     el  electrodes 0-31 in place of entry i, e.g. el=0,16,14,14 puts both
@@ -1836,6 +1776,10 @@ static _Bool parse_el4(const char **pp, int16_t *out) {
     ch  v: AN_A, the voltage pair after the in-amp (default)
         i: TIA, the drive current
     n   number of samples at 160 kSPS, 1 to 2048 (default 1024)
+    f   drive frequency in Hz, 100 to 79000, mode h only (fw 2.9.2). It
+        stays until the next f= or until h is left (every other mode starts
+        again at 25 kHz). The header's f= gives the frequency used. With
+        ch=b the samples are right but the imaging value assumes 25 kHz.
     w   microseconds from switching the electrodes to the first sample
         (default 0, which shows the settling after a mux switch)
 
@@ -1854,6 +1798,7 @@ static void raw_capture(int16_t mode, const char *args) {
     int16_t     el[4], pre[4];
     char        line[TX_CHUNK + 16];
     const char *p = args;
+    uint32_t    f_new = 0;
 
     if (!n_el) {
         PRINT("#ERR raw needs an imaging mode (c, d or e) or raw capture mode h\r\n");
@@ -1903,6 +1848,14 @@ static void raw_capture(int16_t mode, const char *args) {
             p = end;
             continue;
         }
+        if (p[0] == 'f' && p[1] == '=') {
+            unsigned long v = strtoul(p + 2, &end, 10);
+            if (end == p + 2 || v < 100 || v > 79000) { PRINT("#ERR raw f must be 100 to 79000\r\n"); return; }
+            if (mode != 8) { PRINT("#ERR raw f= needs raw capture mode h\r\n"); return; }
+            f_new = v;
+            p = end;
+            continue;
+        }
         if ((p[0] == 'i' || p[0] == 'n' || p[0] == 'w') && p[1] == '=') {
             unsigned long v = strtoul(p + 2, &end, 10);
             if (end == p + 2) { PRINT("#ERR raw bad number\r\n"); return; }
@@ -1912,7 +1865,7 @@ static void raw_capture(int16_t mode, const char *args) {
             p = end;
             continue;
         }
-        PRINT("#ERR raw arguments are i=, ch=, n=, w=, el=, adc=, pre=, pw=\r\n");
+        PRINT("#ERR raw arguments are i=, ch=, n=, w=, el=, adc=, pre=, pw=, f=\r\n");
         return;
     }
     if (index >= measures_for(n_el)) { PRINT("#ERR raw i out of range\r\n"); return; }
@@ -1920,6 +1873,14 @@ static void raw_capture(int16_t mode, const char *args) {
     if (w > 1000000)                  { PRINT("#ERR raw w must be at most 1000000\r\n"); return; }
 
     const int16_t *e = own_el ? el : electrode_entry(n_el, index);
+
+    if (mode != 8) {
+        raw_f_hz = FREQ;                /* other modes always drive at FREQ */
+    }
+    if (f_new && f_new != raw_f_hz) {   /* restart the drive at f_new and let it settle */
+        wavegen_set(f_new);
+        raw_f_hz = f_new;
+    }
 
     /* Data FIFO to raw ADC codes, and two DMA cycles of up to 1024 samples */
     uint32_t src = (pADI_AFE->AFE_FIFO_CFG & BITM_AFE_AFE_FIFO_CFG_DATA_FIFO_SOURCE_SEL)
@@ -1960,7 +1921,7 @@ static void raw_capture(int16_t mode, const char *args) {
     char hdr[180];
     int  k = sprintf(hdr, "#RAW fw=%s mode=%c i=%lu el=%d,%d,%d,%d ch=%s fs=%d f=%d n=%lu w=%lu ",
                      FW_VERSION, letters[mode], (unsigned long)index, e[0], e[1], e[2], e[3],
-                     both ? "TIA+AN_A" : adc ? "ADC" : tia ? "TIA" : "AN_A", RAW_FS, FREQ, (unsigned long)n, (unsigned long)w);
+                     both ? "TIA+AN_A" : adc ? "ADC" : tia ? "TIA" : "AN_A", RAW_FS, (int)raw_f_hz, (unsigned long)n, (unsigned long)w);
     if (both) {
         sprintf(hdr + k, "i0=%lu ni=%lu v0=%lu nv=%lu rtia=%d gain=%u.%03u\r\n",
                 (unsigned long)lay.i0, (unsigned long)meas_ni, (unsigned long)lay.v0,
@@ -2207,6 +2168,119 @@ static float meas_power_win(const uint16_t *x, uint32_t n, const int16_t *t,
         fi -= c->ps * s0 + c->qs * d;
     }
     return (fr * fr + fi * fi) * c->inv_w2;
+}
+
+/******************************************************************************
+    Time series and spectroscopy helpers (fw 2.9.0)
+*****************************************************************************/
+/* Data FIFO to raw ADC codes, and two DMA cycles of up to 1024 samples.      */
+/* Returns the FIFO source that raw_fifo_end puts back.                       */
+static uint32_t raw_fifo_begin(void) {
+    uint32_t src = (pADI_AFE->AFE_FIFO_CFG & BITM_AFE_AFE_FIFO_CFG_DATA_FIFO_SOURCE_SEL)
+                   >> BITP_AFE_AFE_FIFO_CFG_DATA_FIFO_SOURCE_SEL;
+    adi_AFE_SetDataFifoSource(hDevice, ADI_AFE_DATA_FIFO_SOURCE_ADC);
+    adi_AFE_SetDmaRxBufferMaxSize(hDevice, 1024, 1024);
+    return src;
+}
+
+static void raw_fifo_end(uint32_t src) {
+    adi_AFE_SetDmaRxBufferMaxSize(hDevice, 1024, 0);
+    adi_AFE_SetDataFifoSource(hDevice, (ADI_AFE_DATA_FIFO_SOURCE_TYPE)src);
+}
+
+/* |V| / |I| of one imaging measurement in buf (meas_run), with the imaging */
+/* DFT and window, as an imaging frame computes it                          */
+static float meas_ratio(const uint16_t *buf, const meas_layout_t *lay) {
+    float pow_i, pow_v;
+    if (meas_win == 0) {
+        pow_i = meas_power(&buf[lay->i0], meas_ni);
+        pow_v = meas_power(&buf[lay->v0], meas_nv);
+    }
+    else {
+        pow_i = meas_power_win(&buf[lay->i0], meas_ni, &meas_wcs[0], &meas_wc_i, meas_win == 2);
+        pow_v = meas_power_win(&buf[lay->v0], meas_nv, &meas_wcs[2 * meas_ni], &meas_wc_v, meas_win == 2);
+    }
+    return (pow_i > 0.0f) ? sqrtf(pow_v / pow_i) : 0.0f;
+}
+
+/* Waveform generator to f_hz, at the 'm x=' amplitude. The generator takes a */
+/* new frequency or amplitude only when it starts, so restart it, then let   */
+/* the drive settle: 2 ms, or 4 periods at low frequencies. The frequency    */
+/* word is computed as the FCW macro does, so FREQ gives back exactly the    */
+/* imaging frequency.                                                         */
+static void wavegen_set(uint32_t f_hz) {
+    pADI_AFE->AFE_CFG &= ~BITM_AFE_AFE_CFG_WAVEGEN_EN;
+    pADI_AFE->AFE_WG_FCW       = (uint32_t)(((uint64_t)f_hz << 26) / 16000000);
+    pADI_AFE->AFE_WG_AMPLITUDE = meas_x_code(meas_x_mv);
+    pADI_AFE->AFE_CFG |= BITM_AFE_AFE_CFG_WAVEGEN_EN;
+    uint32_t wait = 4u * (16000000u / f_hz);
+    if (wait < 32000u) {
+        wait = 32000u;
+    }
+    const uint32_t t0 = DWT->CYCCNT;
+    while (DWT->CYCCNT - t0 < wait) { }
+}
+
+/* Hann window x DFT table at f_hz for BIS_N samples, into meas_wcs, with   */
+/* its constants in bis_wc: as meas_window_one, for any frequency. The cos  */
+/* and sin, and the Hann cosine, come from Q30 rotations (two integer       */
+/* multiplies per step) rather than a cosf per sample, so a table takes a   */
+/* few ms. Any small table error is the same for the current and the        */
+/* voltage block, so it cancels in their ratio.                             */
+static void bis_window_build(uint32_t f_hz) {
+    const double  two_pi = 6.283185307179586;
+    const double  q30    = 1073741824.0;
+    const int32_t ca = (int32_t)(cos(two_pi * f_hz / RAW_FS) * q30);
+    const int32_t sa = (int32_t)(sin(two_pi * f_hz / RAW_FS) * q30);
+    const int32_t cb = (int32_t)(cos(two_pi / BIS_N) * q30);
+    const int32_t sb = (int32_t)(sin(two_pi / BIS_N) * q30);
+    int32_t tx = 1 << 30, ty = 0;                   /* tone: cos, sin of 2 pi f k / fs */
+    int32_t hx = 1 << 30, hy = 0;                   /* Hann: cos, sin of 2 pi k / n    */
+    int64_t wsum = 0, k0c = 0, k0s = 0, k1c = 0, k1s = 0;
+
+    for (int32_t k = 0; k < BIS_N; k++) {
+        int32_t q = (32768 - (hx >> 15)) >> 1;      /* 0.5 - 0.5 cos, Q15 */
+        if (q > 32767) {
+            q = 32767;
+        }
+        int32_t wc = (q * (tx >> 15) + 16384) >> 15;
+        int32_t ws = (q * -(ty >> 15) + 16384) >> 15;   /* -sin, as meas_sin */
+        meas_wcs[2 * k]     = (int16_t)wc;
+        meas_wcs[2 * k + 1] = (int16_t)ws;
+        wsum += q;
+        k0c  += wc;
+        k0s  += ws;
+        k1c  += (int64_t)(2 * k - (BIS_N - 1)) * wc;    /* 2 (k - kc) w cos */
+        k1s  += (int64_t)(2 * k - (BIS_N - 1)) * ws;
+
+        int32_t nx = (int32_t)(((int64_t)tx * ca - (int64_t)ty * sa) >> 30);
+        ty = (int32_t)(((int64_t)tx * sa + (int64_t)ty * ca) >> 30);
+        tx = nx;
+        nx = (int32_t)(((int64_t)hx * cb - (int64_t)hy * sb) >> 30);
+        hy = (int32_t)(((int64_t)hx * sb + (int64_t)hy * cb) >> 30);
+        hx = nx;
+    }
+    const double n   = BIS_N;
+    const double skk = n * (n * n - 1.0) / 12.0;    /* sum (k - kc)^2 */
+    const double w   = (double)wsum / 32768.0;
+    bis_wc.pc     = (float)((double)k0c / n);
+    bis_wc.ps     = (float)((double)k0s / n);
+    bis_wc.qc     = (float)((double)k1c / (4.0 * skk));
+    bis_wc.qs     = (float)((double)k1s / (4.0 * skk));
+    bis_wc.inv_w2 = (float)(1.0 / (w * w));
+}
+
+/* Power at the spectroscopy frequency of BIS_N raw samples from one ADC    */
+/* input (adc_cfg: an AFE_ADC_CFG write), after BIS_K samples are dropped.  */
+static float bis_power(uint32_t adc_cfg) {
+    seq_raw[2] = adc_cfg;
+    seq_raw[3] = 1;                                 /* no wait before the ADC starts */
+    seq_raw[6] = (BIS_K + BIS_N + 32) * RAW_CLKS_PER_SMP;
+    if (ADI_AFE_SUCCESS != adi_AFE_RunSequence(hDevice, seq_raw, raw_buf, BIS_K + BIS_N)) {
+        PRINT("Impedance Measurement FAILED\r\n");
+        return 0.0f;
+    }
+    return meas_power_win(&raw_buf[BIS_K], BIS_N, meas_wcs, &bis_wc, true);
 }
 
 /******************************************************************************

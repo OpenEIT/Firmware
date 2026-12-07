@@ -1,0 +1,4 @@
+setting,command,frame_s,noise_median_pct,noise_p90_pct,noise_weakest20_pct,value_ratio_vs_25k
+25k v192 (default),m f=25000 v=192 s=0,0.3615,0.3312,0.7983,1.0520,1.0000
+25k v96,m f=25000 v=96 s=0,0.2462,0.5461,1.3779,1.4187,1.0001
+25k v64,m f=25000 v=64 s=0,0.2086,0.6093,1.5572,1.7312,1.0000

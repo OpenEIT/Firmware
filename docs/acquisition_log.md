@@ -62,6 +62,36 @@ Hardware notes are kept privately, outside this repository. This repository hold
 
 ## Log
 
+- **6 Dec 2026: fw 2.10.1, imaging values sent with one decimal and no padding.** `fmt_value` prints `2039.1,` (rounded to 0.1) instead of `     2039.0625,` (15 characters). The values only resolve 1/16 and the frame-to-frame noise is far larger than 0.1 (about 3 on a typical value of 2000, about 2 on the weakest), so nothing that matters is lost. A 16-electrode frame is 1302 bytes instead of about 2.9 KB (0.11 s instead of 0.25 s at 115200 baud); 32 electrodes 6.1 KB. The dashboard and `bench_frames.py` parse every value (checked in modes c, d and e: 32, 192 and 896 values); they read numbers either way. Rounding checked offline for every value up to 200000/16 and the largest: never more than 0.05 off. Image `bench/hex/fw2.10.1.hex`.
+  - **Frame time at 25 kHz** (board `#PROF`, mirror-order runs, `bench/frames_fw2.10.1_run2_20261206.csv`): v=192 (default) 0.362 s, unchanged; v=96 0.246 s (0.263 s with 2.10.0); v=64 0.209 s (0.263 s). Sending now takes about 8 ms of CPU per frame and never holds a frame back; the frame time is the measurements again. Noise: v=192 0.180 %, v=96 0.227 %, v=64 0.285 % (median channel), matching 2.10.0. A first set of runs a few minutes earlier showed 2-3x the noise in all but its last run, then it was gone: the same on-and-off disturbance as the 40-50 kHz spectroscopy episode, not the format.
+- **6 Dec 2026: fw 2.10.0, imaging frequency `m f=` (5-35 kHz in 5 kHz steps).** The cos/sin tables are now computed for the frequency (any multiple of 5 kHz repeats every 32 samples at 160 kSPS, so the folded DFT, the window tables and the i/v rules stay as they were); at 25 kHz they are bit-identical to the old fixed tables. `meas_drive_ready` sets the frequency as well as the amplitude at each frame; time series uses it too, spectroscopy hands it back after a sweep, and `r ch=b` measures at it (`r f=` with `ch=b` is refused). The `#MEAS` line gains `f=`. Check: interleaved against 2.9.2 at 25 kHz (A B B A, 10 frames per run), values +0.61 % (within the 1.37 % run-to-run change), noise 0.18 % both, board frame period 0.363 s both. Image `bench/hex/fw2.10.0.hex`.
+  - **Frames at 15 kHz against 25 kHz** (saline, 16 electrodes, 12 frames per run, settings alternated in mirror order; `bench/freq_frames_20261206.csv`, `bench/freq_frames_v96_20261206.csv`). Noise is frame-to-frame standard deviation per channel; "weakest" is the median over the 20 channels with the smallest values.
+
+    | Setting | Frame | Noise, median | 90th percentile | Weakest 20 |
+    | --- | --- | --- | --- | --- |
+    | 25 kHz v=192 (default) | 0.363 s | 0.163 % | 0.544 % | 0.817 % |
+    | 15 kHz v=192 | 0.363 s | 0.178 % | 0.500 % | **0.507 %** |
+    | 25 kHz v=96 | 0.263 s | 0.217 % | 0.733 % | 1.098 % |
+    | 15 kHz v=96 | 0.263 s | 0.230 % | 0.581 % | **0.650 %** |
+    | 15 kHz v=64 | 0.263 s | 0.307 % | 0.808 % | 0.841 % |
+    | 15 kHz v=64 s=100 | 0.263 s | 0.298 % | 0.780 % | 0.837 % |
+    | 10 kHz v=64 | 0.263 s | 0.374 % | 0.773 % | 0.497 % |
+
+    15 kHz cuts the noise on the weak channels by about 1.6x at the same frame time, while the median channel is about 7 % noisier; the raw-capture estimate (half the noise everywhere) held only for the weak channels. A settle wait (s=100) does not help at 15 kHz. Values at 15 kHz are x0.872 of 25 kHz, at 10 kHz x0.734 (the measurement chain, not the saline), so a reference must be taken at the frequency in use.
+  - **Frame time floor: the serial link.** With v=96 or v=64 the frame period is 0.263 s whatever the frequency: `#PROF` shows print 113 ms and sequence wait 19 ms, so the CPU is waiting for the UART. A 16-electrode frame is about 2.7 KB of text, about 0.23 s at 115200 baud. Shorter blocks cannot make frames faster than about 0.26 s until the link is faster (higher baud rate) or the frame is shorter (fewer characters per value or a binary format), both of which need matching dashboard changes.
+- **6 Dec 2026: imaging measurements at other drive frequencies (raw captures, fw 2.9.2 `r f=`, saline).** Six measurements of the 16-electrode table, chosen from one frame: the weakest (frame value 237), two weak ones (278, 407), typical (2064), strong (3643) and the strongest (8228). At each of 5, 10, 15, 20, 25, 30 and 40 kHz, 6 repeats of imaging-length blocks (TIA 64, AN_A 192 samples, 150 us after the switch, Hann + straight-line removal); the spread is the standard deviation of V/I over the repeats, so each figure is rough (6 repeats).
+
+  | Drive | Voltage vs 25 kHz (median) | V/I spread (median of 6) |
+  | --- | --- | --- |
+  | 5 kHz | x2.44 | 1.59 % |
+  | 10 kHz | x2.28 | 0.42 % |
+  | 15 kHz | x1.68 | **0.23 %** |
+  | 20 kHz | x1.24 | 0.39 % |
+  | 25 kHz | x1.00 | 0.44 % |
+  | 30 kHz | x0.78 | 0.65 % |
+  | 40 kHz | x0.48 | 1.42 % |
+
+  The drive current reads about 12000 codes at 5 kHz, 8000 at 10 kHz, 5500 at 15 kHz and 2800 at 25 kHz. On the weak measurements the voltage gain at low frequency is largest (x3.6 to x5 at 10 kHz). 5 kHz is worse despite the larger signal: the current block then holds 2 periods, and the voltage shows large peaks just after the switch (up to about 13000 codes), so 150 us is not enough settling there. 15 kHz (and 10 kHz) divide the 160 kSPS rate exactly (32 and 16 samples per period), as 25 kHz does (32 samples per 5 periods), so the folded DFT still applies. Not yet tested: whole frames at 15 kHz (the imaging DFT and window tables are built for 25 kHz, `FREQ`), contact impedance on skin, and the drive current in amperes against the limits for a person, which fall with frequency.
 - **6 Dec 2026: the ~60 kHz tone with the electrode array unplugged (fw 2.9.2, mode `h`).** Same captures with the array on saline, then with the FPC unplugged: the tone on AN_A was 212-226 codes at 60.3-60.5 kHz plugged and 219-223 codes at 60.3-60.4 kHz unplugged, on every voltage setting tried. It does not come in through the electrodes; it is made on the board. With nothing connected the drive current still reads 157 codes at 25 kHz (2805 on saline), and AN_A 10-79 codes at 25 kHz depending on the voltage pair.
 - **6 Dec 2026: fw 2.9.2, `r f=<Hz>` sets the excitation frequency for raw captures in mode `h`.** 100 to 79000 Hz. The frequency stays until the next `f=` or until `h` is left (every other mode starts again at 25 kHz, as before); the `#RAW` header's `f=` gives the frequency used. Refused outside `h` (`#ERR raw f= needs raw capture mode h`) and out of range. Imaging, time series and spectroscopy unchanged. Checked: `r f=50000 ch=i` puts the current peak at 50 kHz, the next `r` keeps 50 kHz, and `d` then `h` gives 25 kHz again. Image `bench/hex/fw2.9.2.hex`.
   - **Tone against excitation frequency** (saline, 2048-sample captures, excitation 20 to 75 kHz in 14 steps): the ~60 kHz tone on AN_A stays at 60.0-60.2 kHz and 190-220 codes at every excitation frequency. It does not follow, grow with or lock to the excitation. The noise floor on AN_A within 4 kHz of the excitation is the same at 50 kHz as elsewhere (0.07 against 0.09 codes), so the tone does not leak into nearby frequencies. The measured drive current falls steeply with frequency (TIA 25 kHz amplitude 3795 codes at 20 kHz, 578 at 50 kHz, 98 at 75 kHz), so the high-frequency points have much less signal.

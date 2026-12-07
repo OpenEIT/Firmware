@@ -100,7 +100,8 @@ static uint16_t raw_buf2[RAW_MAX_SAMPLES] __attribute__((section(".volatile_ram"
 
 /* Imaging measurement (fw 2.3.0+): per electrode setting, raw ADC samples of */
 /* the drive current (TIA) then the voltage pair (AN_A), each reduced to its  */
-/* 25 kHz amplitude by a single-bin DFT on the CPU. The hardware DFT is no    */
+/* amplitude at the imaging frequency ('m f=', 25 kHz by default) by a      */
+/* single-bin DFT on the CPU. The hardware DFT is no                          */
 /* longer used for imaging. Block lengths and waits are set with 'm'.         */
 /* fw 2.3.2: one sequence per measurement. The ADC converts without a break   */
 /* and only its input (AFE_ADC_CFG) switches from TIA to AN_A, so the two     */
@@ -170,19 +171,22 @@ static inline void prof_mark(uint32_t phase) {
 }
 
 #if (FREQ != 25000) || (RAW_FS != 160000)
-#error "meas_cos/meas_sin assume 25 kHz excitation sampled at 160 kSPS"
+#error "the imaging defaults assume 25 kHz excitation sampled at 160 kSPS"
 #endif
-/* cos and -sin of 2*pi*5*k/32, Q15 */
-static const int16_t meas_cos[MEAS_PERIOD] = {
-     32767,  18204, -12539, -32137, -23170,   6393,  30273,  27245,
-         0, -27245, -30273,  -6393,  23170,  32137,  12539, -18204,
-    -32767, -18204,  12539,  32137,  23170,  -6393, -30273, -27245,
-         0,  27245,  30273,   6393, -23170, -32137, -12539,  18204 };
-static const int16_t meas_sin[MEAS_PERIOD] = {
-         0, -27245, -30273,  -6393,  23170,  32137,  12539, -18204,
-    -32767, -18204,  12539,  32137,  23170,  -6393, -30273, -27245,
-         0,  27245,  30273,   6393, -23170, -32137, -12539,  18204,
-     32767,  18204, -12539, -32137, -23170,   6393,  30273,  27245 };
+/* Imaging frequency, 'm f=' (fw 2.10.0; 25 kHz, FREQ, before). It must be a  */
+/* multiple of RAW_FS / MEAS_PERIOD = 5 kHz, so the DFT table still repeats   */
+/* every MEAS_PERIOD samples (f / 5 kHz cycles per 32 samples) and the folded */
+/* DFT and the i and v rules (multiples of 32) stay as they are.               */
+#define MEAS_F_STEP        (RAW_FS / MEAS_PERIOD)
+#define MEAS_F_MIN         5000
+#define MEAS_F_MAX         35000
+static uint32_t meas_f_hz = FREQ;
+/* cos and -sin of 2*pi*c*k/32, c = meas_f_hz / MEAS_F_STEP, Q15. Built by     */
+/* meas_table_build; at 25 kHz (c = 5) they are exactly the fixed tables of   */
+/* fw 2.3.0-2.9.2.                                                             */
+static int16_t  meas_cos[MEAS_PERIOD];
+static int16_t  meas_sin[MEAS_PERIOD];
+static uint32_t meas_tab_f;         /* frequency the tables hold, 0 = not built */
 
 /* Time series and spectroscopy (fw 2.9.0): the imaging method on one fixed */
 /* electrode setting, measurement 0 of the TS_EL_N-electrode table, so the  */
@@ -198,7 +202,7 @@ static const int16_t meas_sin[MEAS_PERIOD] = {
 #error "spectroscopy blocks must fit raw_buf and meas_wcs"
 #endif
 static meas_wconst_t bis_wc;        /* window constants of the spectroscopy table */
-static uint32_t raw_f_hz = FREQ;    /* drive frequency in mode h, from 'r f=' */
+static uint32_t raw_f_hz = FREQ;    /* drive frequency in mode h, from 'r f=' or 'm f=' */
 
 /* UART Handle */
 ADI_UART_HANDLE      hUartDevice;
@@ -259,6 +263,11 @@ static uint32_t         raw_fifo_begin          (void);
 static void             raw_fifo_end            (uint32_t src);
 static float            meas_ratio              (const uint16_t *buf, const meas_layout_t *lay);
 static void             wavegen_set             (uint32_t f_hz);
+static void             meas_table_build        (void);
+/* Waveform generator frequency word for f_hz, as the FCW macro computes it */
+static inline uint32_t wavegen_fcw(uint32_t f_hz) {
+    return (uint32_t)(((uint64_t)f_hz << 26) / 16000000);
+}
 static void             bis_window_build        (uint32_t f_hz);
 static float            bis_power               (uint32_t adc_cfg);
 static void             print_long              (const char *s);
@@ -401,7 +410,7 @@ int main(void)
         print_status(8);
         init_mode_tetramux();
         meas_drive_ready();
-        raw_f_hz = FREQ;    /* init_mode_tetramux started the drive at FREQ */
+        raw_f_hz = meas_f_hz;   /* meas_drive_ready set the imaging frequency */
       }
       else if (c == 'u' && solo)  // Firmware update: enter the UART bootloader
       {
@@ -907,7 +916,7 @@ void bioimpedance_spectroscopy(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *cons
         sprintf(msg, "magnitudes:%s;%s \r\n", stringfreqs[j], tmp);
         PRINT(msg);
     }
-    wavegen_set(FREQ);              /* back to the imaging frequency, exactly as init set it */
+    wavegen_set(meas_f_hz);         /* back to the imaging frequency ('m f=', 25 kHz by default) */
     meas_wtab_ni = 0;               /* meas_wcs now holds spectroscopy tables: imaging and */
     meas_wtab_nv = 0;               /* time series rebuild theirs on their next measurement */
     raw_fifo_end(src);
@@ -1020,13 +1029,12 @@ void time_series(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq) {
 /* restart it, then let the drive settle for 2 ms. Run at the start of each  */
 /* imaging frame and on entering raw capture mode h.                         */
 static void meas_drive_ready(void) {
-    meas_window_build();                        /* only does work after 'm' changed i or v */
-    if (pADI_AFE->AFE_WG_AMPLITUDE != meas_x_code(meas_x_mv)) {
-        pADI_AFE->AFE_CFG &= ~BITM_AFE_AFE_CFG_WAVEGEN_EN;
-        pADI_AFE->AFE_WG_AMPLITUDE = meas_x_code(meas_x_mv);
-        pADI_AFE->AFE_CFG |= BITM_AFE_AFE_CFG_WAVEGEN_EN;
-        uint32_t t0 = DWT->CYCCNT;
-        while (DWT->CYCCNT - t0 < 32000) { }
+    meas_window_build();                        /* only does work after 'm' changed i, v or f */
+    /* fw 2.10.0: the frequency too ('m f='); wavegen_set restarts the */
+    /* generator and waits 2 ms, as this did for the amplitude alone    */
+    if (pADI_AFE->AFE_WG_AMPLITUDE != meas_x_code(meas_x_mv) ||
+        pADI_AFE->AFE_WG_FCW != wavegen_fcw(meas_f_hz)) {
+        wavegen_set(meas_f_hz);
     }
 }
 
@@ -1113,7 +1121,7 @@ void multiplex_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq,uin
       float m = (pow_i > 0.0f) ? sqrtf(pow_v / pow_i) * rtiaAndGain * 16.0f + 0.5f : 0.0f;
       result.full = (m < 2147483520.0f) ? (int32_t)m : INT32_MAX;
 
-      fmt_value(tmp, result);                               /* "%8d.%04d," */
+      fmt_value(tmp, result);                               /* "2039.1," */
       prof_mark(PROF_CALC);
       if (!meas_quiet) {
         PRINT(tmp);
@@ -1777,9 +1785,10 @@ static _Bool parse_el4(const char **pp, int16_t *out) {
         i: TIA, the drive current
     n   number of samples at 160 kSPS, 1 to 2048 (default 1024)
     f   drive frequency in Hz, 100 to 79000, mode h only (fw 2.9.2). It
-        stays until the next f= or until h is left (every other mode starts
-        again at 25 kHz). The header's f= gives the frequency used. With
-        ch=b the samples are right but the imaging value assumes 25 kHz.
+        stays until the next f= or until h is left (every other mode drives
+        at the imaging frequency, 'm f=', 25 kHz by default). The header's
+        f= gives the frequency used. Not with ch=b, which always measures as
+        imaging does, at the imaging frequency (fw 2.10.0).
     w   microseconds from switching the electrodes to the first sample
         (default 0, which shows the settling after a mux switch)
 
@@ -1874,8 +1883,13 @@ static void raw_capture(int16_t mode, const char *args) {
 
     const int16_t *e = own_el ? el : electrode_entry(n_el, index);
 
-    if (mode != 8) {
-        raw_f_hz = FREQ;                /* other modes always drive at FREQ */
+    if (both && f_new) {
+        PRINT("#ERR raw ch=b measures at the imaging frequency (m f=), not f=\r\n");
+        return;
+    }
+    if (mode != 8 || both) {            /* imaging drive and tables, as a frame has them */
+        meas_drive_ready();
+        raw_f_hz = meas_f_hz;
     }
     if (f_new && f_new != raw_f_hz) {   /* restart the drive at f_new and let it settle */
         wavegen_set(f_new);
@@ -2058,14 +2072,14 @@ static _Bool meas_finish(const int16_t *next, _Bool *switched) {
 }
 
 /******************************************************************************
-    Power of the 25 kHz component of n raw ADC samples (n a multiple of 32).
+    Power at the imaging frequency of n raw ADC samples (n a multiple of 32).
 
     The cos/sin table repeats every 32 samples, so the samples are first
     summed per table position (one add each), then correlated once: 64
     multiplies per block instead of 2 per sample. n is a whole number of
     table periods, so the ADC offset cancels and no window is needed.
 
-    Returns |sum x[k] * exp(-j*2*pi*5k/32) / n|^2 in Q15-scaled ADC codes. Only
+    Returns |sum x[k] * exp(-j*2*pi*c*k/32), c = f / 5 kHz, / n|^2 in Q15-scaled ADC codes. Only
     the ratio of two powers is used, so the scale doesn't matter.
 *****************************************************************************/
 __attribute__((optimize("O2")))
@@ -2122,7 +2136,25 @@ static void meas_window_one(int16_t *t, uint32_t n, meas_wconst_t *c) {
     c->inv_w2 = (float)(1.0 / (wsum * wsum));
 }
 
+/* cos / -sin tables for the imaging frequency (fw 2.10.0). A new frequency */
+/* also makes the window tables, which are built from these, out of date.   */
+static void meas_table_build(void) {
+    if (meas_tab_f == meas_f_hz) {
+        return;
+    }
+    const uint32_t c = meas_f_hz / MEAS_F_STEP;
+    for (uint32_t k = 0; k < MEAS_PERIOD; k++) {
+        double a = 6.283185307179586 * (double)((c * k) % MEAS_PERIOD) / MEAS_PERIOD;
+        meas_cos[k] = (int16_t)lround(32767.0 * cos(a));
+        meas_sin[k] = (int16_t)lround(-32767.0 * sin(a));
+    }
+    meas_tab_f   = meas_f_hz;
+    meas_wtab_ni = 0;
+    meas_wtab_nv = 0;
+}
+
 static void meas_window_build(void) {
+    meas_table_build();
     if (meas_wtab_ni == meas_ni && meas_wtab_nv == meas_nv) {
         return;
     }
@@ -2133,7 +2165,7 @@ static void meas_window_build(void) {
 }
 
 /******************************************************************************
-    Power of the 25 kHz component of n raw ADC samples through a Hann
+    Power at the imaging frequency of n raw ADC samples through a Hann
     window, normalised by the window's sum so that it matches meas_power for
     a steady tone. t holds n pairs {w*cos, w*sin} (meas_window_one). With
     detrend, the block's least-squares straight line is removed first; that
@@ -2210,7 +2242,7 @@ static float meas_ratio(const uint16_t *buf, const meas_layout_t *lay) {
 /* imaging frequency.                                                         */
 static void wavegen_set(uint32_t f_hz) {
     pADI_AFE->AFE_CFG &= ~BITM_AFE_AFE_CFG_WAVEGEN_EN;
-    pADI_AFE->AFE_WG_FCW       = (uint32_t)(((uint64_t)f_hz << 26) / 16000000);
+    pADI_AFE->AFE_WG_FCW       = wavegen_fcw(f_hz);
     pADI_AFE->AFE_WG_AMPLITUDE = meas_x_code(meas_x_mv);
     pADI_AFE->AFE_CFG |= BITM_AFE_AFE_CFG_WAVEGEN_EN;
     uint32_t wait = 4u * (16000000u / f_hz);
@@ -2284,45 +2316,43 @@ static float bis_power(uint32_t adc_cfg) {
 }
 
 /******************************************************************************
-    One imaging value and its comma, exactly as sprintf_fixed32 then ","
-    printed it ("%8d.%04d,"), without sprintf. Negative values, which imaging
-    never produces, still go through sprintf_fixed32.
+    One imaging value and its comma, to one decimal and without padding, e.g.
+    "2039.1," (fw 2.10.1). Before, it was "%8d.%04d," (15 characters, as
+    sprintf_fixed32 then ","). The value itself only has a resolution of
+    1/16, and the frame-to-frame noise is far larger than 0.1, so nothing
+    that matters is lost, and a 16-electrode frame is about half the text
+    (about 1.4 KB instead of 2.9 KB, 0.12 s instead of 0.25 s at 115200
+    baud). Readers parse each value as a number, so they need no change.
 *****************************************************************************/
 static void fmt_value(char *out, fixed32_t v) {
-    if (v.full < 0) {
-        sprintf_fixed32(out, v);
-        strcat(out, ",");
-        return;
+    uint32_t f = (uint32_t)v.full;
+    if (v.full < 0) {                               /* imaging never produces these */
+        *out++ = '-';
+        f = (uint32_t)(-(int64_t)v.full);
     }
-    uint32_t ip = (uint32_t)v.full >> 4;
-    uint32_t fp = ((uint32_t)v.full & 0x0F) * FIXED32_LSB_SIZE;
+    /* tenths, rounded: below 2^31 * 10 / 16, so it fits 32 bits */
+    uint32_t t  = (uint32_t)(((uint64_t)f * 10u + 8u) >> 4);
+    uint32_t ip = t / 10u;
     char     digits[12];
     int      nd = 0;
     do {
-        digits[nd++] = (char)('0' + ip % 10);
-        ip /= 10;
+        digits[nd++] = (char)('0' + ip % 10u);
+        ip /= 10u;
     } while (ip);
-    int pad = 8 - nd;
-    while (pad-- > 0) {
-        *out++ = ' ';
-    }
     while (nd) {
         *out++ = digits[--nd];
     }
     *out++ = '.';
-    out[3] = (char)('0' + fp % 10);  fp /= 10;
-    out[2] = (char)('0' + fp % 10);  fp /= 10;
-    out[1] = (char)('0' + fp % 10);  fp /= 10;
-    out[0] = (char)('0' + fp % 10);
-    out[4] = ',';
-    out[5] = '\0';
+    *out++ = (char)('0' + t % 10u);
+    *out++ = ',';
+    *out   = '\0';
 }
 
 /******************************************************************************
     'm': imaging block lengths and waits (fw 2.3.0).
 
         m [i=<samples>] [v=<samples>] [s=<us>] [a=<us>] [w=0|1|2] [p=0|1]
-          [k=<samples>] [g=<samples>] [j=<samples>] [e=<samples>]
+          [k=<samples>] [g=<samples>] [j=<samples>] [e=<samples>] [x=<mV>] [f=<Hz>]
 
     i   TIA (drive current) samples per measurement (default 64 = 0.4 ms)
     v   AN_A (voltage pair) samples per measurement (default 192 = 1.2 ms)
@@ -2344,9 +2374,11 @@ static void fmt_value(char *out, fixed32_t v) {
     x   drive amplitude, mV peak, 50 to 800 (default 800 from fw 2.6.1; 599 before). The drive
         current into the electrodes scales with it. Applies from the next frame.
     q   1: frames print no values (only '#PROF' with p=1), for timing tests
+    f   imaging (and time series) excitation frequency in Hz, 5000 to 35000 in
+        steps of 5000 (default 25000, FREQ; fw 2.10.0). Applies from the next frame.
 
     Prints the settings after any change, or on a bare 'm':
-        #MEAS i=64 v=192 s=0 a=0 w=2 p=0 q=0 k=8 g=4 j=8 e=8 x=800 fs=160000
+        #MEAS i=64 v=192 s=0 a=0 w=2 p=0 q=0 k=8 g=4 j=8 e=8 x=800 f=25000 fs=160000
     Settings last until reset. Errors print one '#ERR m ...' line and change
     nothing. Neither line contains ':', so imaging parsers ignore them.
 *****************************************************************************/
@@ -2356,7 +2388,8 @@ static void meas_config(const char *args) {
     _Bool       quiet = meas_quiet;
     uint32_t    win  = meas_win;
     uint32_t    k = meas_k, g = meas_g, j = meas_j, e = meas_e, x = meas_x_mv;
-    char        line[128];
+    uint32_t    f = meas_f_hz;
+    char        line[136];
     const char *p = args;
 
     while (*p) {
@@ -2381,7 +2414,7 @@ static void meas_config(const char *args) {
             continue;
         }
         if ((p[0] == 'i' || p[0] == 'v' || p[0] == 's' || p[0] == 'a' || p[0] == 'k' ||
-             p[0] == 'g' || p[0] == 'j' || p[0] == 'e' || p[0] == 'x') && p[1] == '=') {
+             p[0] == 'g' || p[0] == 'j' || p[0] == 'e' || p[0] == 'x' || p[0] == 'f') && p[1] == '=') {
             unsigned long v = strtoul(p + 2, &end, 10);
             if (end == p + 2) { PRINT("#ERR m bad number\r\n"); return; }
             if      (p[0] == 'i') ni   = v;
@@ -2392,11 +2425,12 @@ static void meas_config(const char *args) {
             else if (p[0] == 'g') g    = v;
             else if (p[0] == 'j') j    = v;
             else if (p[0] == 'e') e    = v;
+            else if (p[0] == 'f') f    = v;
             else                  x    = v;
             p = end;
             continue;
         }
-        PRINT("#ERR m arguments are i=, v=, s=, a=, w=0|1|2, p=0|1, q=0|1, k=, g=, j=, e=, x=\r\n");
+        PRINT("#ERR m arguments are i=, v=, s=, a=, w=0|1|2, p=0|1, q=0|1, k=, g=, j=, e=, x=, f=\r\n");
         return;
     }
     if (ni < MEAS_PERIOD || ni > MEAS_N_MAX || (ni % MEAS_PERIOD) ||
@@ -2410,6 +2444,10 @@ static void meas_config(const char *args) {
         return;
     }
     if (x < 50 || x > MEAS_X_MAX_MV) { PRINT("#ERR m x must be 50 to 800 (mV peak)\r\n"); return; }
+    if (f < MEAS_F_MIN || f > MEAS_F_MAX || (f % MEAS_F_STEP)) {
+        PRINT("#ERR m f must be 5000 to 35000 in steps of 5000 (Hz)\r\n");
+        return;
+    }
     if (meas_total(ni, nv, a_us, k, g, j) > RAW_MAX_SAMPLES) {
         PRINT("#ERR m k + i + g + a*0.16 + j + v must be at most 2048 samples\r\n");
         return;
@@ -2419,11 +2457,13 @@ static void meas_config(const char *args) {
     meas_quiet = quiet;
     meas_win = win;
     meas_k = k;  meas_g = g;  meas_j = j;  meas_e = e;  meas_x_mv = x;
-    sprintf(line, "#MEAS i=%lu v=%lu s=%lu a=%lu w=%lu p=%d q=%d k=%lu g=%lu j=%lu e=%lu x=%lu fs=%d\r\n",
+    meas_f_hz = f;                  /* used from the next frame (meas_drive_ready) */
+    sprintf(line, "#MEAS i=%lu v=%lu s=%lu a=%lu w=%lu p=%d q=%d k=%lu g=%lu j=%lu e=%lu x=%lu f=%lu fs=%d\r\n",
             (unsigned long)meas_ni, (unsigned long)meas_nv,
             (unsigned long)meas_s_us, (unsigned long)meas_a_us, (unsigned long)meas_win,
             (int)meas_prof, (int)meas_quiet, (unsigned long)meas_k, (unsigned long)meas_g,
-            (unsigned long)meas_j, (unsigned long)meas_e, (unsigned long)meas_x_mv, RAW_FS);
+            (unsigned long)meas_j, (unsigned long)meas_e, (unsigned long)meas_x_mv,
+            (unsigned long)meas_f_hz, RAW_FS);
     PRINT(line);
 }
 

@@ -202,6 +202,14 @@ static uint32_t meas_tab_f;         /* frequency the tables hold, 0 = not built 
 #error "spectroscopy blocks must fit raw_buf and meas_wcs"
 #endif
 static meas_wconst_t bis_wc;        /* window constants of the spectroscopy table */
+/* fw 2.12.0: the current input's response at each spectroscopy frequency,  */
+/* as its amplitude in codes for the calibration current through RCAL       */
+/* (cal_run). Values are corrected to the response at the first (lowest)    */
+/* frequency, where it is flat. Measured for every frequency on the first   */
+/* sweep, then one frequency per sweep in turn, so the table is renewed     */
+/* every MULTIFREQUENCY_ARRAY_SIZE sweeps at little cost.                   */
+static float    bis_cal[MULTIFREQUENCY_ARRAY_SIZE];
+static uint32_t bis_cal_next;
 static uint32_t raw_f_hz = FREQ;    /* drive frequency in mode h, from 'r f=' or 'm f=' */
 
 /* Drive current in amperes (fw 2.11.0). The TIA reading is in ADC codes; to  */
@@ -288,7 +296,7 @@ static inline uint32_t wavegen_fcw(uint32_t f_hz) {
 }
 static void             bis_window_build        (uint32_t f_hz);
 static void             tone_window_build       (uint32_t f_hz, uint32_t n, meas_wconst_t *c);
-static _Bool            cal_run                 (void);
+static _Bool            cal_run                 (uint32_t f);
 static float            cal_current_ua          (float amp_codes);
 static void             fmt_milli               (char *out, float x);
 static float            bis_power               (uint32_t adc_cfg);
@@ -906,6 +914,8 @@ void delay(uint32_t count)
 
 /******************************************************************************
     Bioimpedance spectroscopy (mode b), fw 2.9.0: the method imaging uses.
+    fw 2.12.0: each value corrected for the current input's response at its
+    frequency, measured against RCAL (bis_cal).
     Per frequency: raw ADC samples of the drive current (TIA), then of the
     voltage pair (AN_A), each reduced on the CPU by a Hann-windowed DFT at
     that frequency (bis_power). Both blocks have the same length and window,
@@ -925,19 +935,46 @@ void bioimpedance_spectroscopy(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *cons
 
     uint32_t src = raw_fifo_begin();
     set_electrodes(electrode_entry(TS_EL_N, 0));
+    _Bool first = (bis_cal[0] <= 0.0f);
     for (uint32_t j = 0; j < MULTIFREQUENCY_ARRAY_SIZE; j++) {
-        wavegen_set((uint32_t)multifrequency[j]);
-        bis_window_build((uint32_t)multifrequency[j]);
+        const uint32_t f = (uint32_t)multifrequency[j];
+        if (first || j == bis_cal_next) {
+            /* cal_run leaves the drive at f with the 'm x=' amplitude */
+            bis_cal[j] = cal_run(f) ? cal_tia : 0.0f;
+        }
+        else {
+            wavegen_set(f);
+        }
+        bis_window_build(f);
         float pow_i = bis_power(0xA0000002);    /* AFE_ADC_CFG: TIA, the drive current */
         float pow_v = bis_power(0xA0000208);    /* AFE_ADC_CFG: AN_A, the voltage pair */
 
-        /* magnitude = |V| / |I| * rtiaAndGain, in fixed32_t (4 fractional bits) */
-        float m = (pow_i > 0.0f) ? sqrtf(pow_v / pow_i) * rtiaAndGain * 16.0f + 0.5f : 0.0f;
+        /* magnitude = |V| / |I| * rtiaAndGain, in fixed32_t (4 fractional bits), */
+        /* with |I| corrected for the current input's response at f (fw 2.12.0) */
+        float corr = (bis_cal[j] > 0.0f && bis_cal[0] > 0.0f) ? bis_cal[j] / bis_cal[0] : 1.0f;
+        float m = (pow_i > 0.0f) ? sqrtf(pow_v / pow_i) * corr * rtiaAndGain * 16.0f + 0.5f : 0.0f;
         result.full = (m < 2147483520.0f) ? (int32_t)m : INT32_MAX;
         sprintf_fixed32(tmp, result);
         sprintf(msg, "magnitudes:%s;%s \r\n", stringfreqs[j], tmp);
         PRINT(msg);
     }
+    if (first) {
+        /* the response table, once (no ':', so frame readers skip it) */
+        char line[TX_CHUNK + 16];
+        int  len = sprintf(line, "#BISCAL rcal=%d vcal_mv_x1000=%lu", RCAL,
+                           (unsigned long)((float)CAL_X_CODE * (float)DAC_LSB_SIZE * 1000.0f + 0.5f));
+        for (uint32_t j = 0; j < MULTIFREQUENCY_ARRAY_SIZE; j++) {
+            len += sprintf(line + len, " %s=%ld", stringfreqs[j], (long)(bis_cal[j] + 0.5f));
+            if (len > TX_CHUNK - 14) {
+                PRINT(line);
+                len = 0;
+                line[0] = '\0';
+            }
+        }
+        strcpy(line + len, "\r\n");
+        PRINT(line);
+    }
+    bis_cal_next = (bis_cal_next + 1) % MULTIFREQUENCY_ARRAY_SIZE;
     wavegen_set(meas_f_hz);         /* back to the imaging frequency ('m f=', 25 kHz by default) */
     meas_wtab_ni = 0;               /* meas_wcs now holds spectroscopy tables: imaging and */
     meas_wtab_nv = 0;               /* time series rebuild theirs on their next measurement */
@@ -1943,7 +1980,7 @@ static void raw_capture(int16_t mode, const char *args) {
     /* or ch=b when there is none at this frequency yet                      */
     _Bool cal_ok = (cal_f_hz == raw_f_hz);
     if (cal || ((tia || both) && !adc && !cal_ok)) {
-        cal_ok = cal_run();
+        cal_ok = cal_run(raw_f_hz);
         if (both) {
             meas_window_build();                /* cal_run used meas_wcs */
         }
@@ -2409,7 +2446,7 @@ static float bis_power(uint32_t adc_cfg) {
 }
 
 /******************************************************************************
-    Drive-current calibration (fw 2.11.0), at raw_f_hz: the generator at
+    Drive-current calibration (fw 2.11.0), at f: the generator at
     CAL_X_CODE, the switch matrix on RCAL (as the original bipolar sequences
     and the SDK's calibrations set it), BIS_N TIA samples after BIS_K, then
     back to the electrodes and the 'm x=' amplitude. Leaves the TIA amplitude
@@ -2417,9 +2454,7 @@ static float bis_power(uint32_t adc_cfg) {
     meas_wcs, so imaging rebuilds its tables afterwards. Needs the data FIFO
     on raw ADC codes (raw_fifo_begin, or as raw_capture sets it).
 *****************************************************************************/
-static _Bool cal_run(void) {
-    const uint32_t f = raw_f_hz;
-
+static _Bool cal_run(uint32_t f) {
     cal_f_hz = 0;
     pADI_AFE->AFE_CFG &= ~BITM_AFE_AFE_CFG_WAVEGEN_EN;
     pADI_AFE->AFE_WG_FCW       = wavegen_fcw(f);

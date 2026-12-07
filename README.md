@@ -160,6 +160,7 @@ r ch=cal
 | `magnitudes:200;      84.0625 ` | One spectroscopy frequency and its value (mode `b`), 15 lines per sweep |
 | `#MEAS ...` | The `m` settings |
 | `#RAW ...` then `#RAWDATA ...` | One raw capture |
+| `#BISCAL rcal=1000 vcal_mv_x1000=9377 200=8456 ...` | Spectroscopy (fw 2.12.0): the current input's response table, after the first sweep |
 | `#PROF n=192 ... period=363455 us` | Frame timing, after each frame with `m p=1` |
 | `#ERR ...` | A command that was refused, and why |
 | `#BOOTLOADER` | Reply to `u` |
@@ -184,7 +185,7 @@ This mode measures impedance magnitude at each of these frequencies in turn, the
 
 The list is `multifrequency[]` in `Source/modes.h`.
 
-Spectroscopy values are not corrected for the frequency response of the current input. Its scale falls with frequency (measured with `r ch=cal`: about 840 codes per µA at 10 kHz, 620 at 25 kHz and 240 at 50 kHz), so part of the rise of the values with frequency comes from the board rather than the load.
+Since fw 2.12.0 each spectroscopy value is corrected for the frequency response of the current input, measured as `r ch=cal` does (the drive through the 1 kΩ calibration resistor) at every frequency of the list: values are scaled to the response at 200 Hz, where it is flat. The current input reads about 900 codes per µA up to 2 kHz, 840 at 10 kHz, 700 at 20 kHz, 240 at 50 kHz and 82 at 70 kHz, so before 2.12.0 the values above about 10 kHz were too high (by 3.8x at 50 kHz and 11x at 70 kHz). The first spectroscopy sweep after the board starts measures the whole table (about 0.4 s more) and prints it once, as a `#BISCAL` line with the amplitude in codes for 9.38 µA at each frequency; after that one frequency is measured again per sweep, so the table is renewed every 15 sweeps. The voltage input is not corrected: whatever frequency dependence it has stays in the values.
 
 Since fw 2.9.0 each frequency is measured the way imaging measures 25 kHz: 12.5 ms of raw ADC samples of the drive current, then of the voltage, each through a Hann-windowed DFT at that frequency on the processor. The multiplexers are on the same fixed setting as the time series. A sweep takes about 0.8-1.0 s. Before fw 2.9.1 the list had 60 kHz in place of 65 kHz. On the current boards an internal tone close to 60 kHz on the voltage input made that point vary by tens of percent between sweeps, so it moved to 65 kHz. The tone stays near 60 kHz whatever the excitation frequency, but at times the 40-50 kHz points also spread by a few percent; the cause is not yet known.
 

@@ -2107,8 +2107,8 @@ const e_config electrode_configuration_32_adjacent[928] = {
 //
 // A0, A1, A2, A3, A4, EN
 //
-// Send: V minus, A minus
-// Receiver: V plus, A plus
+// m1: A+ (excitation, AFE8)    m2: A- (current return, AFE7)
+// m3: V-                       m4: V+          (fw 2.16.0, see set_electrodes)
 //
 typedef struct {
     ADI_GPIO_PORT_TYPE Port;
@@ -2116,7 +2116,7 @@ typedef struct {
 } PinMap;
 
 
-//
+// Multiplexer A_plus (excitation)
 PinMap m1_configuration[5] = {
     {ADI_GPIO_PORT_1,ADI_GPIO_PIN_4},  // 4
     {ADI_GPIO_PORT_1,ADI_GPIO_PIN_3},  // 3
@@ -2125,7 +2125,7 @@ PinMap m1_configuration[5] = {
     {ADI_GPIO_PORT_1,ADI_GPIO_PIN_0}  // 0
 };
 
-// Multiplexer A_plus
+// Multiplexer A_minus (current return)
 // P1.6,P1.7,P1.8,P1.9,P1.10,P1.11
 PinMap m2_configuration[5] = {
     {ADI_GPIO_PORT_1,ADI_GPIO_PIN_10},  // 4

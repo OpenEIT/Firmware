@@ -1300,19 +1300,13 @@ void bipolar_adg732(ADI_AFE_DEV_HANDLE  hDevice, const uint32_t *const seq,uint3
         e = (int16_t *)electrode_configuration_32_opposition[econf];
       }
 
-      // M1,M2,M3,M4 = 1,2,4,5
-      // A-, m1, position 3
-      // V-, m2, position 2
-      // A+. m3, position 1
-      // V+, m4, position 4
-      //
-      // e_conf file is written as A+,A-,V+,V-
-      // I've mapped them like this so the e_conf file matches the
-      // multiplexer assignement i.e. A+ -> A+ etc.
-      int16_t* mx1_assignment = (int16_t *)truth_table[e[1]];  // A- ->
-      int16_t* mx2_assignment = (int16_t *)truth_table[e[3]];  // V- ->
-      int16_t* mx3_assignment = (int16_t *)truth_table[e[0]];  // A+ ->
-      int16_t* mx4_assignment = (int16_t *)truth_table[e[2]];  // V+ ->
+      // e_conf entries are A+,A-,V+,V-: A+ -> m1 (excitation, AFE8),
+      // A- -> m2 (current return, AFE7), V+ -> m4, V- -> m3 (fw 2.16.0;
+      // see set_electrodes). This 2-wire mode measures between A+ and A-.
+      int16_t* mx1_assignment = (int16_t *)truth_table[e[0]];  // A+
+      int16_t* mx2_assignment = (int16_t *)truth_table[e[1]];  // A-
+      int16_t* mx3_assignment = (int16_t *)truth_table[e[3]];  // V-
+      int16_t* mx4_assignment = (int16_t *)truth_table[e[2]];  // V+
 
       PinMap m1_portpin;
       PinMap m2_portpin;
@@ -1787,14 +1781,12 @@ static const int16_t *electrode_entry(uint32_t n_el, uint32_t index) {
 /******************************************************************************
     Set the four ADG732 address lines for one electrode entry e = {A+, A-, V+, V-}.
 
-    M1,M2,M3,M4 = 1,2,4,5
-    A-, m1, position 3
-    V-, m2, position 2
-    A+. m3, position 1
-    V+, m4, position 4
-
-    The electrode tables are written as A+,A-,V+,V- and mapped here so that
-    the table matches the multiplexer assignment, i.e. A+ -> A+ etc.
+    Which address lines reach which mux (fw 2.16.0, checked against the
+    board): m1 switches the excitation (AFE8), m2 the current return to the
+    TIA (AFE7), m4 and m3 the two in-amp inputs. So A+ -> m1, A- -> m2,
+    V+ -> m4, V- -> m3. Up to fw 2.15.0 the firmware used A+ -> m3,
+    A- -> m1, V- -> m2, so an entry {A+, A-, V+, V-} drove current from A-
+    into V- and measured V+ against A+.
 
     The 20 address pins sit on ports 1, 2 and 3. They are gathered into one
     set mask and one clear mask per port and written straight to GPSET and
@@ -1810,10 +1802,10 @@ static _Bool    mux_mask_ok;
 
 static void mux_mask_build(void) {
     static const PinMap *const cfg[4] = {
-        m3_configuration,   /* A+ */
-        m1_configuration,   /* A- */
-        m4_configuration,   /* V+ */
-        m2_configuration,   /* V- */
+        m1_configuration,   /* A+: excitation, AFE8 */
+        m2_configuration,   /* A-: current return, AFE7 (TIA) */
+        m4_configuration,   /* V+: in-amp input */
+        m3_configuration,   /* V-: in-amp input */
     };
     for (uint32_t r = 0; r < 4; r++) {
         for (uint32_t el = 0; el < 32; el++) {

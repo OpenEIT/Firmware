@@ -132,7 +132,7 @@ Captures raw ADC samples of one electrode setting. In the imaging modes (`c`, `d
 
 | Option | Default | Range | Meaning |
 |---|---|---|---|
-| `el` | entry `i` | four electrodes 0–31 | Electrodes A+, A− (drive) and V+, V− (sense). For example `el=0,16,14,14` puts both sense inputs on one electrode |
+| `el` | entry `i` | four electrodes 0–31 | Electrodes A+, A− (drive) and V+, V− (sense). For example `el=0,16,14,14` puts both sense inputs on one electrode. Before fw 2.16.0 the four went to the wrong multiplexers (see *Electrical impedance tomography*) |
 | `i` | 0 | an index into the mode's electrode table | Electrode setting to use when `el` isn't given. In `h` it indexes the 32-electrode table |
 | `ch` | `v` | `v`, `i`, `b`, `cal` | `v` the voltage, `i` the drive current, `b` one imaging measurement exactly as a frame makes it (current block then voltage block, with the `m` settings), `cal` the drive-current calibration (fw 2.11.0, below; takes only `f=`) |
 | `n` | 1024 | 1–2048 | Samples at 160 kSPS (not with `ch=b`, which takes the `m` block lengths) |
@@ -226,6 +226,8 @@ Each row of a table in `lookup.h` is **A, B, M, N**:
 - **A** is the current-driving electrode (A+)
 - **B** is the current sink (A−)
 - **M** and **N** are the voltage-sensing electrodes, where `v_diff = v_N − v_M`
+
+**Before fw 2.16.0 the four electrodes went to the wrong multiplexers.** Since the original firmware, a row A, B, M, N drove the current from B into N and measured between M and A. Each measurement still used its four electrodes, so difference images looked right, but single values (and spectroscopy and the time series, which use one fixed row) were not the measurement the row describes, and putting both sense inputs on one electrode read a large false signal. fw 2.16.0 sends each electrode to its multiplexer as the table says. Every imaging value changes from fw 2.15.0 (by a factor of 0.2 to 6), so don't mix recordings or reference frames from the two; the noise per value is unchanged.
 
 The firmware uses an **opposition** pattern, where current is driven between electrodes on opposite sides, instead of the more common adjacent pattern. These papers report better contrast with opposition patterns:
 

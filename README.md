@@ -1,5 +1,7 @@
 # OpenEIT Firmware
 
+[![Buy Spectra: open-source EIT and bioimpedance system](https://img.shields.io/badge/Buy-Spectra%20EIT%20%26%20bioimpedance%20system-2ea44f?style=for-the-badge)](https://mindseyelabs.org/products/spectra-eit-kit)
+
 Firmware for **Spectra**, the OpenEIT 32-electrode impedance device. Spectra can do electrical impedance tomography (EIT), bioimpedance spectroscopy and time-series impedance measurements.
 
 If you want to know how the impedance measurements are made, how to get magnitude and phase out of the device, or how to try different electrode stimulation patterns, this is the place.
